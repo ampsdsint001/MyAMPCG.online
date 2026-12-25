@@ -1,0 +1,22 @@
+{
+  "isAgentOnline": true,
+  "autoReceiveEnabled": true,
+  "autoReceiveInterval": 60,
+  "smtpHost": "mail.spacemail.com",
+  "smtpPort": 465,
+  "smtpEncryption": "SSL",
+  "imapHost": "mail.spacemail.com",
+  "imapPort": 993,
+  "imapEncryption": "SSL",
+  "pop3Host": "mail.spacemail.com",
+  "pop3Port": 995,
+  "pop3Encryption": "SSL",
+  "incomingProtocol": "IMAP",
+  "requireAuth": true,
+  "username": "helpdesk@myampcg.online",
+  "autoIngest": true,
+  "seenPop3Uids": [],
+  "lastPollAt": "2026-12-24T09:24:36.035Z",
+  "lastStatus": "Auto-Receive engine ready (mail.spacemail.com IMAP:993 / POP3:995). Awaiting mailbox password.",
+  "lastCount": 0
+}

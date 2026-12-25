@@ -1,0 +1,92 @@
+[
+  {
+    "id": "loc-hq",
+    "code": "HQ",
+    "name": "AMPCG Headquarters",
+    "sourceDomain": "ampcg.online",
+    "isActive": true,
+    "contactPerson": "Sarah Jenkins",
+    "contactEmail": "helpdesk@myampcg.online",
+    "contactPhone": "+1 (555) 234-8901",
+    "contactInstructions": "Verify caller identity and organization code before sharing account details. Route escalations to Executive Administration.",
+    "defaultDepartment": "General Support",
+    "defaultPriority": "medium",
+    "autoAssignEmail": "helpdesk@myampcg.online",
+    "slaTargetHours": 4,
+    "customProcedures": "1. Confirm organization name in subject line.\n2. Log initial intake summary in Internal Notes.\n3. Dispatch official confirmation from helpdesk@myampcg.online.\n4. Resolve or escalate within 4 business hours.",
+    "customResponses": [
+      {
+        "id": "lqr-hq-1",
+        "title": "HQ Intake Ack",
+        "content": "Thank you for contacting AMPCG Headquarters Support. Your request has been logged under your organization and assigned to our team."
+      },
+      {
+        "id": "lqr-hq-2",
+        "title": "HQ Escalation Notice",
+        "content": "We have escalated your ticket to our senior operations lead for priority review. You will receive an update shortly."
+      }
+    ],
+    "briefFrequency": "daily",
+    "customBriefDays": 1
+  },
+  {
+    "id": "loc-comp",
+    "code": "COMP-DESK",
+    "name": "Directive & Compliance Desk",
+    "sourceDomain": "helpdesk.weverify.works",
+    "isActive": true,
+    "contactPerson": "Victoria Vance",
+    "contactEmail": "helpdesk@myampcg.online",
+    "contactPhone": "+1 (555) 671-0099",
+    "contactInstructions": "Always verify CF# or Directive# reference and ensure attached PDFs are archived in the File Cabinet before responding.",
+    "defaultDepartment": "Directive Notarizations",
+    "defaultPriority": "high",
+    "autoAssignEmail": "helpdesk@myampcg.online",
+    "slaTargetHours": 2,
+    "customProcedures": "1. Confirm Directive# or CF# in subject line with organization.\n2. Archive all supporting attachments to the File Cabinet.\n3. Verify effective date and signatory contact.\n4. Update status to Working Active until notarization is finalized.",
+    "customResponses": [
+      {
+        "id": "lqr-comp-1",
+        "title": "Directive Received",
+        "content": "We confirm receipt of your directive filing and have archived the supporting documents in our Compliance File Cabinet for review."
+      },
+      {
+        "id": "lqr-comp-2",
+        "title": "Missing Attachment",
+        "content": "Please reply with the signed PDF directive or notarization attachment so we can complete your filing without delay."
+      }
+    ],
+    "briefFrequency": "weekly",
+    "customBriefDays": 7
+  },
+  {
+    "id": "loc-client",
+    "code": "PARTNER",
+    "name": "External Partner Portal",
+    "sourceDomain": "myampcg.online",
+    "isActive": true,
+    "contactPerson": "Alex Rivera",
+    "contactEmail": "helpdesk@myampcg.online",
+    "contactPhone": "+1 (555) 892-4412",
+    "contactInstructions": "Confirm partner organization contact email matches authorized roster. Include ticket reference # in all correspondence.",
+    "defaultDepartment": "Technical Support",
+    "defaultPriority": "medium",
+    "autoAssignEmail": "helpdesk@myampcg.online",
+    "slaTargetHours": 8,
+    "customProcedures": "1. Verify partner organization and primary point of contact.\n2. Tag ticket with originating organization in the subject.\n3. Coordinate technical checks and document findings in Notes.\n4. Send session recap upon closure.",
+    "customResponses": [
+      {
+        "id": "lqr-part-1",
+        "title": "Partner Welcome",
+        "content": "Thank you for reaching out via the External Partner Portal. Our technical support team is reviewing your request now."
+      },
+      {
+        "id": "lqr-part-2",
+        "title": "Partner Follow-Up",
+        "content": "Following up on your open partner ticket—please let us know if your contact team requires any additional assistance."
+      }
+    ],
+    "briefFrequency": "weekly",
+    "customBriefDays": 7
+  }
+]

@@ -1,0 +1,27 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #fdfdfc;
+  --ink: #1a1a1e;
+  --accent: #2563eb;
+  --ink-faint: rgba(26, 26, 30, 0.08);
+  --ink-medium: rgba(26, 26, 30, 0.6);
+}
+
+.font-syne {
+  font-family: 'Syne', sans-serif;
+}
+
+.font-jetbrains {
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.bg-dot-grid {
+  background-image: radial-gradient(rgba(26, 26, 30, 0.08) 1.5px, transparent 1.5px);
+  background-size: 32px 32px;
+}
+
+.font-jakarta {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+

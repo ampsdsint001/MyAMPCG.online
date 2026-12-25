@@ -1,0 +1,13 @@
+[
+  {
+    "id": "agt-admin",
+    "name": "System Administrator",
+    "email": "helpdesk@myampcg.online",
+    "role": "super_admin",
+    "department": "Executive Administration",
+    "status": "active",
+    "phone": "+1 (555) 100-2026",
+    "createdAt": "2026-12-10T16:03:34.124Z",
+    "lastLogin": "2026-12-10T16:03:34.124Z"
+  }
+]
