@@ -40,7 +40,8 @@ import { generateVisitorRegistrationPdfBytes } from './src/utils/visitorPdfServe
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+app.set('trust proxy', 1);
 
 app.use(express.json({ limit: '25mb' }));
 
@@ -70,7 +71,12 @@ app.use((req, res, next) => {
   next();
 });
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(process.cwd(), 'data');
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
 const TICKETS_FILE = path.join(DATA_DIR, 'tickets.json');
 const LOGS_FILE = path.join(DATA_DIR, 'email_logs.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'mail_settings.json');
@@ -5897,6 +5903,16 @@ async function startServer() {
   }
   await initMysqlPool().catch(e => console.warn('[MySQL Auto-Connect Notice]:', e));
 
+  // Health check endpoint for Render & uptime monitors
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      status: 'healthy',
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     process.env.DISABLE_HMR = 'true';
     const vite = await createViteServer({
@@ -5929,14 +5945,17 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ success: false, error: 'API endpoint not found.' });
+    });
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
     const cfg = getEffectiveMailConfig();
-    console.log(`Server running on http://localhost:${PORT}`);
+    console.log(`Server running on http://0.0.0.0:${PORT} (env: ${process.env.NODE_ENV || 'development'}, dataDir: ${DATA_DIR})`);
     console.log(`Mail Gateway Integration: ${cfg.smtpHost} (IMAP:${cfg.imapPort} / POP3:${cfg.pop3Port} / SMTP:${cfg.smtpPort} Auth:${cfg.requireAuth}) [${cfg.username}]`);
   });
 }

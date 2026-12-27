@@ -12,7 +12,10 @@ export interface MysqlConfig {
   enabled?: boolean;
 }
 
-const CONFIG_FILE = path.join(process.cwd(), 'data', 'mysql_config.json');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(process.cwd(), 'data');
+const CONFIG_FILE = path.join(DATA_DIR, 'mysql_config.json');
 
 // Default / fallback configuration
 function getInitialConfig(): MysqlConfig {

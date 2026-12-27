@@ -122,8 +122,12 @@ export async function generateVisitorRegistrationPdfBytes(
 
   let logoDrawn = false;
   try {
-    const logoPath = path.join(process.cwd(), 'public', 'assets', 'aistudio', 'ampcgfoundationlogo__2__09cd7e40.png');
-    if (fs.existsSync(logoPath)) {
+    const candidatePaths = [
+      path.join(process.cwd(), 'dist', 'assets', 'aistudio', 'ampcgfoundationlogo__2__09cd7e40.png'),
+      path.join(process.cwd(), 'public', 'assets', 'aistudio', 'ampcgfoundationlogo__2__09cd7e40.png'),
+    ];
+    const logoPath = candidatePaths.find((p) => fs.existsSync(p));
+    if (logoPath) {
       const logoBytes = fs.readFileSync(logoPath);
       const logoImg = await pdfDoc.embedPng(logoBytes);
       const dims = logoImg.scaleToFit(148, 66);
