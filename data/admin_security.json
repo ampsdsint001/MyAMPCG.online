@@ -1,7 +1,9 @@
 {
-  "adminPinSalt": "aa1f8c02ca72017f8f043eda04c9a77e",
-  "adminPinHash": "37972cc7b9534d95f8302d812114a46f492d54df558e2c9d44abb2ec8acd1f925724ab554d268ab0a6d9fb9225f99237ec486e36611f50e823e6c016478e0ba6",
-  "adminPasswordSalt": "9d00d65b4257607b245741c56088ff1b",
-  "adminPasswordHash": "35c7fd3a2237a7d74af72fe690823f7c48d91e4de17754f456d5a067001532099d7cd8c45015de6067e64139fb40e98546bd43078920c52868ea20a56bfdee13",
-  "updatedAt": "2026-12-21T12:43:10.443Z"
+  "adminPinSalt": "abea5a1777b1c61c0a1bd1d1c771815d",
+  "adminPinHash": "620e8eafb8b0e5f313456cd73adfe637e1d143104f704439553bddd7cc6ab0602261b7f23f28d6809c0b50bb9ce703044289414e2cfc969eec2701dfa603e149",
+  "adminPasswordSalt": "cb1972fdb6def253350b43dc06870d9a",
+  "adminPasswordHash": "6987a86a4a1737e51b4a2dfb3d317afe8bee36319e5aaccd228882a26165ed9638a3b673272c7fe80edec053f6f1bd45bee74f66817030a6f0fae4767a3c1196",
+  "adminUsername": "admin",
+  "adminEmail": "helpdesk@myampcg.online",
+  "updatedAt": "2026-12-27T11:34:25.349Z"
 }
