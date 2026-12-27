@@ -91,6 +91,9 @@ export interface Ticket {
   departmentSortState?: 'matched' | 'mismatch' | 'unrecognized';
   departmentInquiryStatus?: 'open' | 'resolved' | 'dismissed';
   departmentInquiryNote?: string;
+  accessToken?: string;
+  accessUrl?: string;
+  accessLinkSentAt?: string;
 }
 
 export interface LocationCustomResponse {
@@ -103,6 +106,7 @@ export interface LocationConfig {
   id: string;
   code: string;
   name: string;
+  logoUrl?: string;
   sourceDomain?: string;
   isActive: boolean;
   contactPerson: string;
@@ -118,6 +122,9 @@ export interface LocationConfig {
   briefFrequency: 'daily' | 'weekly' | 'custom';
   customBriefDays?: number;
   lastBriefGeneratedAt?: string;
+  landingWelcomeTitle?: string;
+  landingIntro?: string;
+  landingInstructions?: string;
 }
 
 export interface OrganizationBriefNote {
@@ -197,6 +204,28 @@ export interface CabinetDocument {
   ticketSubject?: string;
   category: 'attachment' | 'contract' | 'identity' | 'receipt' | 'policy' | 'misc';
   notes?: string;
+  isSignedDocument?: boolean;
+  verificationId?: string;
+  sha256Hash?: string;
+  signatureImageUrl?: string;
+  ccRecipients?: string[];
+  signedSource?: 'tos_esign' | 'studio_esign';
+}
+
+export interface PortalLandingLink {
+  id: string;
+  token: string;
+  kind: 'department' | 'organization';
+  entityId: string;
+  name: string;
+  code?: string;
+  defaultDepartment?: string;
+  logoUrl?: string;
+  landingWelcomeTitle?: string;
+  landingIntro?: string;
+  landingInstructions?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface DepartmentConfig {

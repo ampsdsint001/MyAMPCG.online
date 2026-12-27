@@ -26,6 +26,8 @@ interface HelpdeskContextType {
   isAgentOnline: boolean;
   setIsAgentOnline: (online: boolean) => void;
   tickets: Ticket[];
+  initialTicketsLoaded: boolean;
+  initialEmailLogsLoaded: boolean;
   quickResponses: QuickResponse[];
   widgetLogoUrl: string;
   setWidgetLogoUrl: (url: string) => void;
@@ -78,6 +80,7 @@ interface HelpdeskContextType {
   addCabinetDoc: (doc: Omit<CabinetDocument, 'id' | 'uploadedAt'>) => void;
   removeCabinetDoc: (id: string) => void;
   updateCabinetDoc: (id: string, updates: Partial<CabinetDocument>) => void;
+  refreshCabinetDocs: () => Promise<void>;
 
   // Multi-Location Session Origination & Organizational Helpdesk Briefs
   locations: LocationConfig[];
@@ -652,6 +655,8 @@ export function HelpdeskProvider({ children }: { children: ReactNode }) {
     const stored = localStorage.getItem('tickets');
     return stored ? JSON.parse(stored) : initialTickets;
   });
+  const [initialTicketsLoaded, setInitialTicketsLoaded] = useState<boolean>(false);
+  const [initialEmailLogsLoaded, setInitialEmailLogsLoaded] = useState<boolean>(false);
 
   const [quickResponses, setQuickResponsesState] = useState<QuickResponse[]>(() => {
     const stored = localStorage.getItem('quickResponses');
@@ -663,7 +668,7 @@ export function HelpdeskProvider({ children }: { children: ReactNode }) {
 
   const [widgetLogoUrl, setWidgetLogoUrlState] = useState<string>(() => {
     const stored = localStorage.getItem('widgetLogoUrl');
-    return stored ? JSON.parse(stored) : 'https://www.ampcgfoundation.org/img/livechatonlinelogo.png';
+    return stored ? JSON.parse(stored) : '/assets/aistudio/Screenshot_2026-12-15_20.36.36_66a7b598.png';
   });
 
   const [agentAvatarUrl, setAgentAvatarUrlState] = useState<string>(() => {
@@ -812,7 +817,8 @@ export function HelpdeskProvider({ children }: { children: ReactNode }) {
           localStorage.setItem('tickets', JSON.stringify(data));
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setInitialTicketsLoaded(true));
 
     fetch('/api/smtp/logs')
       .then(res => {
@@ -825,7 +831,8 @@ export function HelpdeskProvider({ children }: { children: ReactNode }) {
           localStorage.setItem('emailLogs', JSON.stringify(data));
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setInitialEmailLogsLoaded(true));
 
     fetch('/api/agents')
       .then(res => res.ok ? res.json() : null)
@@ -1056,6 +1063,16 @@ export function HelpdeskProvider({ children }: { children: ReactNode }) {
     const deptObj = departments.find(d => d.name.toLowerCase() === targetDeptName.toLowerCase());
     const assignedAgent = ticketData.assignedAgent || matchedLocation?.autoAssignEmail || (deptObj ? deptObj.leadEmail : undefined);
 
+    const bytes = new Uint8Array(16);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    const clientAccessToken = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://helpdesk.myampcg.online';
+    const clientAccessUrl = `${currentOrigin}/ticket/${clientAccessToken}`;
+
     const newTicket: Ticket = {
       ...ticketData,
       id: newId,
@@ -1076,6 +1093,8 @@ export function HelpdeskProvider({ children }: { children: ReactNode }) {
       originatingReferrer: detectedReferrer,
       status: 'open',
       createdAt: new Date().toISOString(),
+      accessToken: clientAccessToken,
+      accessUrl: clientAccessUrl,
       messages: ticketData.messages || (ticketData.type === 'live_chat' ? [{ id: Date.now().toString(), text: ticketData.message, sender: 'user', timestamp: new Date().toISOString() }] : undefined)
     };
     newTicket.notes = upsertAutoTransactionNote(newTicket);
@@ -1092,8 +1111,19 @@ export function HelpdeskProvider({ children }: { children: ReactNode }) {
       return updated;
     });
 
-    // RULE: Email correspondence is not necessary during a live chat;
-    // The option to send/receive the chat transcript will be sent at the conclusion of the chat.
+    // Always generate & email the submitter a private link pointing to their open ticket / chat request
+    fetch('/api/tickets/notify-created', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ticketId: newId,
+        ticketSnapshot: newTicket,
+        origin: currentOrigin,
+      }),
+    }).catch(err => console.error('Error dispatching ticket access link email:', err));
+
+    // RULE: Full transcript email is sent at conclusion for live chats;
+    // admin alert email below applies to offline tickets.
     if (newTicket.type === 'live_chat') {
       return newId;
     }
@@ -1967,6 +1997,20 @@ helpdesk@myampcg.online`;
   };
 
   // File Cabinet Documents Management
+  const refreshCabinetDocs = async () => {
+    try {
+      const res = await fetch('/api/cabinet');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        setCabinetDocsState(data);
+        localStorage.setItem('cabinetDocs', JSON.stringify(data));
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  };
+
   const addCabinetDoc = (docData: Omit<CabinetDocument, 'id' | 'uploadedAt'>) => {
     const newDoc: CabinetDocument = {
       ...docData,
@@ -1976,13 +2020,13 @@ helpdesk@myampcg.online`;
     setCabinetDocsState(prev => {
       const updated = [newDoc, ...prev];
       localStorage.setItem('cabinetDocs', JSON.stringify(updated));
-      fetch('/api/cabinet/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated)
-      }).catch(() => {});
       return updated;
     });
+    fetch('/api/cabinet/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newDoc)
+    }).catch(() => {});
   };
 
   const removeCabinetDoc = (id: string) => {
@@ -2276,6 +2320,8 @@ helpdesk@myampcg.online`;
         isAgentOnline,
         setIsAgentOnline,
         tickets,
+        initialTicketsLoaded,
+        initialEmailLogsLoaded,
         quickResponses,
         widgetLogoUrl,
         setWidgetLogoUrl,
@@ -2331,6 +2377,7 @@ helpdesk@myampcg.online`;
         addCabinetDoc,
         removeCabinetDoc,
         updateCabinetDoc,
+        refreshCabinetDocs,
         authToken,
         authUser,
         authReady,

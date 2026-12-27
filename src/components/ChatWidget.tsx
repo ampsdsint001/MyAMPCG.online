@@ -22,6 +22,11 @@ interface ChatWidgetProps {
   isOpen?: boolean;
   setIsOpen?: (open: boolean) => void;
   isEmbedded?: boolean;
+  requestedTab?: 'chat' | 'ticket' | null;
+  requestedTabNonce?: number;
+  initialDepartment?: string;
+  initialOrganization?: string;
+  initialLocationId?: string;
 }
 
 function ClientNotarizationInstructions() {
@@ -56,13 +61,19 @@ function ClientNotarizationInstructions() {
   );
 }
 
-export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: externalIsOpen, setIsOpen: externalSetIsOpen, isEmbedded }: ChatWidgetProps) {
+export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: externalIsOpen, setIsOpen: externalSetIsOpen, isEmbedded, requestedTab, requestedTabNonce, initialDepartment, initialOrganization, initialLocationId }: ChatWidgetProps) {
   const [internalIsOpen, setInternalIsOpen] = useState(false);
   const isOpen = externalIsOpen !== undefined ? externalIsOpen : internalIsOpen;
   const helpdeskContext = useHelpdesk();
 
   // Active view defaults to 'chat' if Online, or automatically transitions to 'ticket' if Away
   const [activeTab, setActiveTab] = useState<'chat' | 'ticket'>(isAgentOnline ? 'chat' : 'ticket');
+
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab);
+    }
+  }, [requestedTab, requestedTabNonce]);
 
   // Notification & Audio States
   const [clientNotifications, setClientNotifications] = useState<HelpdeskNotificationItem[]>([]);
@@ -119,7 +130,7 @@ export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: extern
     }
   }, [isAgentOnline]);
   
-  const logoUrl = new URLSearchParams(window.location.search).get('logoUrl') || helpdeskContext.widgetLogoUrl || 'https://www.ampcgfoundation.org/img/livechatonlinelogo.png';
+  const logoUrl = new URLSearchParams(window.location.search).get('logoUrl') || helpdeskContext.widgetLogoUrl || '/assets/aistudio/Screenshot_2026-12-15_20.36.36_66a7b598.png';
   const agentAvatarUrl = new URLSearchParams(window.location.search).get('agentAvatarUrl') || helpdeskContext.agentAvatarUrl || 'https://api.dicebear.com/7.x/avataaars/svg?seed=Agent';
   
   const handleToggle = () => {
@@ -270,9 +281,16 @@ export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: extern
                     setUnreadCount(prev => prev + 1);
                   }
                 }}
-              />
+                  initialDepartment={initialDepartment}
+                  initialOrganization={initialOrganization}
+                  initialLocationId={initialLocationId}
+                />
             ) : (
-              <OfflineTicketForm />
+              <OfflineTicketForm
+                initialDepartment={initialDepartment}
+                initialOrganization={initialOrganization}
+                initialLocationId={initialLocationId}
+              />
             )}
           </div>
         </div>
@@ -439,9 +457,16 @@ export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: extern
                       setUnreadCount(prev => prev + 1);
                     }
                   }}
-                />
+                    initialDepartment={initialDepartment}
+                    initialOrganization={initialOrganization}
+                    initialLocationId={initialLocationId}
+                  />
               ) : (
-                <OfflineTicketForm />
+                <OfflineTicketForm
+                  initialDepartment={initialDepartment}
+                  initialOrganization={initialOrganization}
+                  initialLocationId={initialLocationId}
+                />
               )}
             </div>
           </motion.div>
@@ -585,10 +610,16 @@ const playHoldAnnouncement = () => {
 
 function LiveChat({ 
   agentAvatarUrl, 
-  onNewAgentMessage 
+  onNewAgentMessage,
+  initialDepartment,
+  initialOrganization,
+  initialLocationId,
 }: { 
   agentAvatarUrl?: string; 
   onNewAgentMessage?: (msg: ChatMessage, ticket: Ticket) => void;
+  initialDepartment?: string;
+  initialOrganization?: string;
+  initialLocationId?: string;
 }) {
   const { addTicket, addMessageToTicket, updateTicketStatus, tickets, adminEmail, departments, sendChatTranscriptEmail, locations, authToken, agents, addCabinetDoc } = useHelpdesk();
   const [esignDoc, setEsignDoc] = useState<ESignSourceDocument | null>(null);
@@ -612,14 +643,24 @@ function LiveChat({
     return {
       name: urlParams.get('name') || '',
       email: urlParams.get('email') || '',
-      organization: urlParams.get('org') || urlParams.get('organization') || '',
-      locationId: urlParams.get('location') || urlParams.get('loc') || '',
-      department: 'General Support',
+      organization: initialOrganization || urlParams.get('org') || urlParams.get('organization') || '',
+      locationId: initialLocationId || urlParams.get('location') || urlParams.get('loc') || '',
+      department: initialDepartment || 'General Support',
       message: '',
       cfNumber: '',
       effectiveDate: '',
     };
   });
+  useEffect(() => {
+    if (initialDepartment || initialOrganization || initialLocationId) {
+      setPreChat(prev => ({
+        ...prev,
+        department: initialDepartment || prev.department,
+        organization: initialOrganization || prev.organization,
+        locationId: initialLocationId || prev.locationId,
+      }));
+    }
+  }, [initialDepartment, initialOrganization, initialLocationId]);
   const [preChatAttachment, setPreChatAttachment] = useState<ChatAttachment | null>(null);
   const preChatFileRef = useRef<HTMLInputElement>(null);
   const isAdminLoggedIn = Boolean(authToken);
@@ -2114,8 +2155,16 @@ function LiveChat({
   );
 }
 
-function OfflineTicketForm() {
-  const { addTicket, departments, locations } = useHelpdesk();
+function OfflineTicketForm({
+  initialDepartment,
+  initialOrganization,
+  initialLocationId,
+}: {
+  initialDepartment?: string;
+  initialOrganization?: string;
+  initialLocationId?: string;
+} = {}) {
+  const { addTicket, departments, locations, tickets } = useHelpdesk();
   const [submitted, setSubmitted] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium');
@@ -2125,15 +2174,25 @@ function OfflineTicketForm() {
     return {
       name: urlParams.get('name') || '',
       email: urlParams.get('email') || '',
-      locationId: urlParams.get('location') || urlParams.get('loc') || '',
-      organization: urlParams.get('org') || urlParams.get('organization') || '',
+      locationId: initialLocationId || urlParams.get('location') || urlParams.get('loc') || '',
+      organization: initialOrganization || urlParams.get('org') || urlParams.get('organization') || '',
       subject: '',
       message: '',
-      department: 'General Support',
+      department: initialDepartment || 'General Support',
       cfNumber: '',
       effectiveDate: '',
     };
   });
+  useEffect(() => {
+    if (initialDepartment || initialOrganization || initialLocationId) {
+      setFormData(prev => ({
+        ...prev,
+        department: initialDepartment || prev.department,
+        organization: initialOrganization || prev.organization,
+        locationId: initialLocationId || prev.locationId,
+      }));
+    }
+  }, [initialDepartment, initialOrganization, initialLocationId]);
   const [selectedAttachment, setSelectedAttachment] = useState<{ name: string; url: string; type: string } | null>(null);
   const offlineFileRef = useRef<HTMLInputElement>(null);
 
@@ -2279,8 +2338,20 @@ function OfflineTicketForm() {
           </div>
         </div>
         <p className="text-slate-500 text-xs leading-relaxed max-w-sm">
-          We've logged your request into our unified queue. A confirmation and response will be dispatched to <strong className="text-slate-700">{formData.email}</strong> from <strong className="text-indigo-600">helpdesk@myampcg.online</strong>.
+          We&apos;ve logged your request into our unified queue. A confirmation email with a direct link to your open ticket has been generated for <strong className="text-slate-700">{formData.email}</strong>.
         </p>
+        {(() => {
+          const createdObj = tickets.find(t => t.id === submittedTicketId);
+          if (!createdObj?.accessUrl) return null;
+          return (
+            <a
+              href={createdObj.accessUrl}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors"
+            >
+              Open Your Ticket &rarr;
+            </a>
+          );
+        })()}
         {formData.department.toLowerCase().includes('notar') && (
           <div className="w-full max-w-sm">
             <ClientNotarizationInstructions />
@@ -2293,7 +2364,7 @@ function OfflineTicketForm() {
              setPriority('medium');
              setFormData({ name: '', email: '', locationId: '', organization: '', subject: '', message: '', department: 'General Support', cfNumber: '', effectiveDate: '' });
           }}
-          className="mt-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors cursor-pointer"
+          className="mt-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors cursor-pointer"
         >
           Submit another ticket
         </button>

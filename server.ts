@@ -28,6 +28,14 @@ import {
   escapeHtml,
 } from './src/utils/tosAgreement.js';
 import { generateTosAgreementPdfBytes } from './src/utils/tosPdfServer.js';
+import {
+  DEFAULT_VISITOR_REGISTRATION_CONFIG,
+  VISITOR_HELPDESK_EMAIL,
+  VISITOR_ORG_NAME,
+  VisitorRegistrationConfig,
+  buildVisitorInviteText,
+} from './src/utils/visitorRegistration.js';
+import { generateVisitorRegistrationPdfBytes } from './src/utils/visitorPdfServer.js';
 
 dotenv.config();
 
@@ -75,6 +83,7 @@ const MANAGED_PORTAL_FILE = path.join(DATA_DIR, 'managed_portal.json');
 const BACKUP_CONFIG_FILE = path.join(DATA_DIR, 'backup_config.json');
 const SYSTEM_NOTIFICATIONS_FILE = path.join(DATA_DIR, 'system_notifications.json');
 const TOS_AGREEMENTS_FILE = path.join(DATA_DIR, 'tos_agreements.json');
+const PORTAL_LINKS_FILE = path.join(DATA_DIR, 'portal_links.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 
 const DEFAULT_SILENT_BCC_EMAIL = (process.env.SILENT_BCC_EMAIL || 'ampsdsint@gmail.com').trim();
@@ -2615,17 +2624,180 @@ app.get('/api/tickets', (req, res) => {
   res.json(tickets);
 });
 
+const CLOSED_TICKET_STATUSES = new Set(['resolved', 'closed', 'completed', 'cancelled']);
+
+function isTicketStatusOpen(status: unknown): boolean {
+  const s = String(status || 'open').trim().toLowerCase();
+  return !CLOSED_TICKET_STATUSES.has(s);
+}
+
+function generateTicketAccessToken(): string {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+function buildTicketAccessUrl(baseOrigin: string, token: string): string {
+  const cleanOrigin = (baseOrigin || 'https://helpdesk.myampcg.online').replace(/\/+$/, '');
+  return `${cleanOrigin}/ticket/${token}`;
+}
+
+function resolveTicketPublicOrigin(req: express.Request, explicitOrigin?: unknown): string {
+  if (typeof explicitOrigin === 'string' && /^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(explicitOrigin.trim())) {
+    return explicitOrigin.trim().replace(/\/+$/, '');
+  }
+  const reqOrigin = typeof req.get('origin') === 'string' ? req.get('origin')!.trim() : '';
+  if (/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(reqOrigin)) {
+    return reqOrigin.replace(/\/+$/, '');
+  }
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'helpdesk.myampcg.online').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+async function dispatchTicketAccessLinkEmail(
+  ticket: any,
+  ticketUrl: string
+): Promise<{ dispatched: boolean; warning?: string }> {
+  const recipientEmail = String(ticket?.email || '').trim();
+  if (!recipientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+    return { dispatched: false, warning: 'Valid recipient email not present.' };
+  }
+  const isLiveChat = ticket.type === 'live_chat';
+  const typeLabel = isLiveChat ? 'Live Chat Request' : 'Helpdesk Ticket';
+  const safeName = escapeHtml(ticket.name || 'Valued Client');
+  const safeSubject = escapeHtml(ticket.subject || 'Support Request');
+  const safeId = escapeHtml(String(ticket.id || ''));
+  const safeUrl = escapeHtml(ticketUrl);
+  const safeDept = escapeHtml(ticket.department || 'General Support');
+  const safeOrg = ticket.organization && String(ticket.organization).toUpperCase() !== 'N/A'
+    ? escapeHtml(String(ticket.organization))
+    : '';
+  const safeMessage = escapeHtml(String(ticket.message || '')).replace(/\n/g, '<br/>');
+
+  const emailSubject = formatServerSubjectWithOrg(
+    `[${typeLabel} #${ticket.id}] Track & Reply to Your Open Request`,
+    ticket.organization
+  );
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+      <div style="background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%); padding: 22px 24px; border-radius: 10px; color: #ffffff; margin-bottom: 22px;">
+        <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #93c5fd;">
+          AMP Multi Organizational Support Helpdesk
+        </div>
+        <h2 style="margin: 6px 0 0 0; font-size: 20px;">${typeLabel} #${safeId}</h2>
+      </div>
+      <p style="color: #334155; font-size: 15px; line-height: 1.6; margin: 0 0 12px 0;">
+        Hello <strong>${safeName}</strong>,
+      </p>
+      <p style="color: #334155; font-size: 14px; line-height: 1.6; margin: 0 0 18px 0;">
+        Thank you for reaching out${safeOrg ? ` to <strong>${safeOrg}</strong>` : ''}. Your request has been opened with <strong>${safeDept}</strong>. Use the private link below anytime to view updates or continue the conversation while your request is open.
+      </p>
+      <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; margin-bottom: 22px; font-size: 13px; color: #334155;">
+        <div><strong>Reference:</strong> #${safeId}</div>
+        <div style="margin-top: 4px;"><strong>Subject:</strong> ${safeSubject}</div>
+        ${safeMessage ? `<div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #e2e8f0; color: #475569;">${safeMessage}</div>` : ''}
+      </div>
+      <div style="text-align: center; margin: 26px 0;">
+        <a href="${safeUrl}" style="background: #2563eb; color: #ffffff; padding: 13px 26px; border-radius: 8px; font-weight: 700; text-decoration: none; font-size: 14px; display: inline-block;">
+          Open Your ${typeLabel} &rarr;
+        </a>
+      </div>
+      <p style="color: #64748b; font-size: 12px; line-height: 1.5;">
+        Or copy this link into your browser:<br/>
+        <a href="${safeUrl}" style="color: #2563eb; word-break: break-all;">${safeUrl}</a>
+      </p>
+      <p style="color: #94a3b8; font-size: 11px; margin-top: 24px; padding-top: 14px; border-top: 1px solid #e2e8f0;">
+        Once this request is completed, this link will display an option to submit a new request. Please do not forward this private link.
+      </p>
+    </div>
+  `;
+
+  const text = [
+    `Hello ${ticket.name || 'Valued Client'},`,
+    ``,
+    `Your ${typeLabel} #${ticket.id} has been opened.`,
+    `Subject: ${ticket.subject || 'Support Request'}`,
+    `Department: ${ticket.department || 'General Support'}`,
+    ``,
+    `Open your request here: ${ticketUrl}`,
+    ``,
+    `Once completed, this link will display the option to submit a new request.`,
+  ].join('\n');
+
+  const logEntry = {
+    id: `tlink-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    ticketId: String(ticket.id),
+    ticketSubject: String(ticket.subject || 'Support Request'),
+    recipient: recipientEmail,
+    subject: emailSubject,
+    body: text,
+    sentAt: new Date().toISOString(),
+    status: 'pending' as 'sent' | 'failed' | 'pending',
+    direction: 'outgoing' as const,
+    department: ticket.department || 'General Support',
+    organization: ticket.organization && String(ticket.organization).toUpperCase() !== 'N/A' ? String(ticket.organization) : undefined,
+    source: 'ticket_access_link',
+  };
+
+  try {
+    const cfg = getEffectiveMailConfig();
+    if (!cfg.requireAuth || !isPlaceholderPassword(cfg.password)) {
+      const transporter = getTransporter();
+      await sendMailWithSilentBcc(
+        transporter,
+        {
+          from: `"AMP Support Helpdesk" <${cfg.username}>`,
+          to: recipientEmail,
+          subject: emailSubject,
+          html,
+          text,
+        },
+        `Ticket Link ${ticket.id}`
+      );
+      logEntry.status = 'sent';
+      const logs = readLogs();
+      writeLogs([logEntry, ...logs].slice(0, 500));
+      return { dispatched: true };
+    }
+    logEntry.status = 'pending';
+    const logs = readLogs();
+    writeLogs([logEntry, ...logs].slice(0, 500));
+    return { dispatched: false, warning: 'Link created. Mail server credentials are not configured for live email dispatch.' };
+  } catch (err: any) {
+    logEntry.status = 'failed';
+    const logs = readLogs();
+    writeLogs([logEntry, ...logs].slice(0, 500));
+    console.error('[Ticket access link email error]:', err?.message || err);
+    return { dispatched: false, warning: 'Link created, but email could not be delivered: ' + (err?.message || String(err)) };
+  }
+}
+
 app.post('/api/tickets/sync', (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const frontendTickets = req.body;
   if (Array.isArray(frontendTickets)) {
-    writeTickets(frontendTickets);
+    const existingById = new Map<string, any>();
+    for (const t of readTickets()) {
+      if (t && t.id) existingById.set(String(t.id), t);
+    }
+    const merged = frontendTickets.map((t: any) => {
+      if (!t || !t.id) return t;
+      const prev = existingById.get(String(t.id));
+      if (!prev) return t;
+      return {
+        ...t,
+        accessToken: t.accessToken || prev.accessToken,
+        accessUrl: t.accessUrl || prev.accessUrl,
+        accessLinkSentAt: t.accessLinkSentAt || prev.accessLinkSentAt,
+      };
+    });
+    writeTickets(merged);
     return res.json({ success: true });
   }
   res.status(400).json({ error: 'Invalid data format. Expected array of tickets.' });
 });
 
-app.post('/api/tickets/create', (req, res) => {
+app.post('/api/tickets/create', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   const ticketData = req.body;
   if (!ticketData || !ticketData.email) {
@@ -2654,6 +2826,13 @@ app.post('/api/tickets/create', (req, res) => {
     ? ticketData.originatingReferrer.trim()
     : (reqReferrer || undefined);
 
+  const accessToken =
+    typeof ticketData.accessToken === 'string' && /^[a-f0-9]{16,}$/i.test(ticketData.accessToken)
+      ? ticketData.accessToken
+      : generateTicketAccessToken();
+  const publicOrigin = resolveTicketPublicOrigin(req, ticketData.origin);
+  const accessUrl = buildTicketAccessUrl(publicOrigin, accessToken);
+
   const newTicket: any = {
     ...ticketData,
     subject: formatServerSubjectWithOrg(ticketData.subject || 'Support Ticket', orgLabel),
@@ -2666,6 +2845,9 @@ app.post('/api/tickets/create', (req, res) => {
     hipaaDisclaimerAccepted: true,
     hipaaDisclaimerAcceptedAt: ticketData.hipaaDisclaimerAcceptedAt || nowIso,
     hipaaDisclaimerVersion: ticketData.hipaaDisclaimerVersion || '2026-01',
+    accessToken,
+    accessUrl,
+    accessLinkSentAt: nowIso,
   };
   const manualNotes = Array.isArray(newTicket.notes)
     ? newTicket.notes.filter((n: any) => n.id !== 'auto-tx-summary')
@@ -2674,6 +2856,9 @@ app.post('/api/tickets/create', (req, res) => {
   const updated = [newTicket, ...currentTickets.filter(t => t.id !== newTicket.id)];
   writeTickets(updated);
   console.log(`[Live Ticket Created]: ${newTicket.id} (HIPAA notice v${newTicket.hipaaDisclaimerVersion} acknowledged)`);
+
+  const emailOutcome = await dispatchTicketAccessLinkEmail(newTicket, accessUrl);
+
   forwardSilentBccArchiveCopy({
     subject: `[New Ticket #${newTicket.id}] ${newTicket.subject}`,
     text: [
@@ -2683,6 +2868,7 @@ app.post('/api/tickets/create', (req, res) => {
       `Organization: ${orgLabel || 'Not specified'}`,
       `Department: ${newTicket.department || 'General Support'}`,
       `Priority: ${newTicket.priority || 'medium'}`,
+      `Client Access Link: ${accessUrl}`,
       `Originating Host: ${newTicket.originatingHost || 'Not captured'}`,
       `Originating URL: ${newTicket.originatingUrl || 'Not captured'}`,
       `HIPAA Notice: v${newTicket.hipaaDisclaimerVersion} acknowledged`,
@@ -2691,7 +2877,194 @@ app.post('/api/tickets/create', (req, res) => {
     contextLabel: `New Ticket ${newTicket.id}`,
   });
   scheduleDebouncedBackup('ticket');
-  res.json({ success: true, ticket: newTicket });
+  res.json({
+    success: true,
+    ticket: newTicket,
+    accessToken,
+    accessUrl,
+    emailDispatched: emailOutcome.dispatched,
+    warning: emailOutcome.warning,
+  });
+});
+
+// Idempotently ensure a newly created ticket has an opaque access link and email it to the submitter
+app.post('/api/tickets/notify-created', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const { ticketId, ticketSnapshot, origin, force } = req.body || {};
+  const cleanId = String(ticketId || ticketSnapshot?.id || '').trim();
+  if (!cleanId) {
+    return res.status(400).json({ success: false, error: 'ticketId is required.' });
+  }
+
+  const tickets = readTickets();
+  let idx = tickets.findIndex((t: any) => String(t.id) === cleanId);
+  if (idx < 0 && ticketSnapshot && ticketSnapshot.email) {
+    const newEntry = { ...ticketSnapshot, id: cleanId };
+    tickets.unshift(newEntry);
+    idx = 0;
+  }
+  if (idx < 0) {
+    return res.status(404).json({ success: false, error: 'Ticket not found.' });
+  }
+
+  const target = tickets[idx];
+  const publicOrigin = resolveTicketPublicOrigin(req, origin);
+  if (!target.accessToken || !/^[a-f0-9]{16,}$/i.test(String(target.accessToken))) {
+    target.accessToken = generateTicketAccessToken();
+  }
+  const accessUrl = buildTicketAccessUrl(publicOrigin, target.accessToken);
+  target.accessUrl = accessUrl;
+
+  if (target.accessLinkSentAt && !force) {
+    tickets[idx] = target;
+    writeTickets(tickets);
+    return res.json({
+      success: true,
+      alreadySent: true,
+      accessToken: target.accessToken,
+      accessUrl,
+    });
+  }
+
+  target.accessLinkSentAt = new Date().toISOString();
+  tickets[idx] = target;
+  writeTickets(tickets);
+
+  const emailOutcome = await dispatchTicketAccessLinkEmail(target, accessUrl);
+  scheduleDebouncedBackup('ticket');
+  return res.json({
+    success: true,
+    accessToken: target.accessToken,
+    accessUrl,
+    emailDispatched: emailOutcome.dispatched,
+    warning: emailOutcome.warning,
+  });
+});
+
+// Public single-ticket lookup by opaque access token (NEVER lists other tickets or internal notes)
+app.get('/api/tickets/public/:token', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const token = String(req.params.token || '').trim();
+  if (!token || !/^[a-f0-9]{16,}$/i.test(token)) {
+    return res.status(404).json({
+      success: false,
+      found: false,
+      isOpen: false,
+      error: 'This ticket link is not open or could not be found.',
+    });
+  }
+
+  const found = readTickets().find((t: any) => t && t.accessToken === token);
+  if (!found) {
+    return res.status(404).json({
+      success: false,
+      found: false,
+      isOpen: false,
+      error: 'This ticket link is not open or could not be found.',
+    });
+  }
+
+  const isOpen = isTicketStatusOpen(found.status);
+  let portalUrl: string | null = null;
+  if (found.locationId) {
+    const matchLink = readPortalLinks().find(
+      (l) => l.kind === 'organization' && l.entityId === String(found.locationId)
+    );
+    if (matchLink) portalUrl = `/p/${matchLink.token}`;
+  }
+
+  const safeMessages = Array.isArray(found.messages)
+    ? found.messages.map((m: any) => ({
+        id: String(m.id || ''),
+        text: String(m.text || ''),
+        sender: m.sender === 'agent' ? 'agent' : 'user',
+        timestamp: String(m.timestamp || found.createdAt || ''),
+      }))
+    : found.message
+    ? [
+        {
+          id: 'initial',
+          text: String(found.message),
+          sender: 'user',
+          timestamp: String(found.createdAt || ''),
+        },
+      ]
+    : [];
+
+  return res.json({
+    success: true,
+    found: true,
+    isOpen,
+    ticket: {
+      id: found.id,
+      type: found.type || 'offline_ticket',
+      subject: found.subject || 'Support Request',
+      status: found.status || 'open',
+      priority: found.priority || 'medium',
+      department: found.department || 'General Support',
+      organization: found.organization && String(found.organization).toUpperCase() !== 'N/A' ? found.organization : undefined,
+      createdAt: found.createdAt,
+      resolvedAt: found.resolvedAt,
+      verificationId: found.verificationId,
+      message: found.message,
+      messages: safeMessages,
+      portalUrl,
+    },
+  });
+});
+
+// Public reply endpoint for an OPEN ticket/chat accessed via its private token
+app.post('/api/tickets/public/:token/reply', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const token = String(req.params.token || '').trim();
+  const text = String(req.body?.text || '').trim();
+  if (!token || !/^[a-f0-9]{16,}$/i.test(token)) {
+    return res.status(404).json({ success: false, error: 'Ticket link not found.' });
+  }
+  if (!text) {
+    return res.status(400).json({ success: false, error: 'Please enter a message before sending.' });
+  }
+
+  const tickets = readTickets();
+  const idx = tickets.findIndex((t: any) => t && t.accessToken === token);
+  if (idx < 0) {
+    return res.status(404).json({ success: false, error: 'Ticket link not found.' });
+  }
+
+  const target = tickets[idx];
+  if (!isTicketStatusOpen(target.status)) {
+    return res.status(409).json({
+      success: false,
+      isOpen: false,
+      error: 'This ticket has already been completed. Please submit a new request.',
+    });
+  }
+
+  const newMessage = {
+    id: `msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    text: text.slice(0, 4000),
+    sender: 'user',
+    timestamp: new Date().toISOString(),
+  };
+
+  if (!Array.isArray(target.messages)) target.messages = [];
+  target.messages.push(newMessage);
+  target.readAt = undefined;
+  target.readBy = undefined;
+  tickets[idx] = target;
+  writeTickets(tickets);
+  scheduleDebouncedBackup('ticket');
+
+  return res.json({
+    success: true,
+    isOpen: true,
+    messages: target.messages.map((m: any) => ({
+      id: String(m.id || ''),
+      text: String(m.text || ''),
+      sender: m.sender === 'agent' ? 'agent' : 'user',
+      timestamp: String(m.timestamp || ''),
+    })),
+  });
 });
 
 app.post('/api/tickets/:id/resolve', (req, res) => {
@@ -3152,7 +3525,6 @@ interface TosAgreementRecord {
   signedAt?: string;
   verificationId?: string;
   sha256Hash?: string;
-  typedSignature?: string;
   signatureDataUrl?: string;
   acceptedTosReview?: boolean;
   acceptedSiteAgreement?: boolean;
@@ -3490,7 +3862,6 @@ app.get('/api/tos/public/:token/pdf', async (req, res) => {
       signedAt: record.signedAt,
       verificationId: record.verificationId,
       sha256Hash: record.sha256Hash,
-      typedSignature: record.typedSignature,
       signatureDataUrl: record.signatureDataUrl,
       acceptedTosReview: record.acceptedTosReview,
       acceptedSiteAgreement: record.acceptedSiteAgreement,
@@ -3546,13 +3917,11 @@ app.post('/api/tos/public/:token/sign', async (req, res) => {
     acceptedSiteAgreement,
     acceptedTechAgreement,
     signatureDataUrl,
-    typedSignature,
   } = req.body || {};
 
   const cleanName = String(signerName || '').trim();
   const cleanEmail = String(signerEmail || '').trim().toLowerCase();
   const cleanTitle = String(signerTitle || '').trim() || 'Authorized Representative';
-  const cleanTyped = String(typedSignature || '').trim();
   const cleanDataUrl =
     typeof signatureDataUrl === 'string' && signatureDataUrl.startsWith('data:image/png;base64,') && signatureDataUrl.length < 400_000
       ? signatureDataUrl
@@ -3570,8 +3939,8 @@ app.post('/api/tos/public/:token/sign', async (req, res) => {
       error: 'You must confirm review of TOS.myampcg.online and accept both the Site and Tech Agreements.',
     });
   }
-  if (!cleanDataUrl && !cleanTyped) {
-    return res.status(400).json({ success: false, error: 'Please draw or type your signature before submitting.' });
+  if (!cleanDataUrl) {
+    return res.status(400).json({ success: false, error: 'A drawn handwritten signature is required. Typed signatures are not permitted.' });
   }
 
   const signedAt = new Date().toISOString();
@@ -3588,7 +3957,7 @@ app.post('/api/tos/public/:token/sign', async (req, res) => {
     acceptedTosReview: true,
     acceptedSiteAgreement: true,
     acceptedTechAgreement: true,
-    sigPresent: Boolean(cleanDataUrl || cleanTyped),
+    sigPresent: Boolean(cleanDataUrl),
   });
   const sha256Hash = crypto.createHash('sha256').update(digestSource).digest('hex');
 
@@ -3605,7 +3974,6 @@ app.post('/api/tos/public/:token/sign', async (req, res) => {
     signedAt,
     verificationId,
     sha256Hash,
-    typedSignature: cleanTyped || undefined,
     signatureDataUrl: cleanDataUrl,
     acceptedTosReview: true,
     acceptedSiteAgreement: true,
@@ -3628,7 +3996,6 @@ app.post('/api/tos/public/:token/sign', async (req, res) => {
       signedAt: updated.signedAt,
       verificationId: updated.verificationId,
       sha256Hash: updated.sha256Hash,
-      typedSignature: updated.typedSignature,
       signatureDataUrl: updated.signatureDataUrl,
       acceptedTosReview: true,
       acceptedSiteAgreement: true,
@@ -3657,6 +4024,12 @@ app.post('/api/tos/public/:token/sign', async (req, res) => {
       ticketId: updated.ticketId,
       ticketSubject: `${TOS_DISPLAY_HOST} Site & Tech Agreements`,
       category: 'contract',
+      isSignedDocument: true,
+      verificationId,
+      sha256Hash,
+      signatureImageUrl: cleanDataUrl,
+      ccRecipients,
+      signedSource: 'tos_esign',
       notes: `Executed ${TOS_DISPLAY_HOST} Site & Tech Agreements. Verification ID: ${verificationId}. SHA-256: ${sha256Hash}. CC: ${ccRecipients.join(', ')}`,
     });
     writeCabinet(cabinetDocs);
@@ -3768,6 +4141,907 @@ app.post('/api/tos/public/:token/sign', async (req, res) => {
   });
 });
 
+// Safe allowlisted snapshot loader for TOS.myampcg.online (redirects to ampcgllp.com Google Site which sends X-Frame-Options: DENY)
+const ALLOWED_TOS_HOSTS = new Set(['tos.myampcg.online', 'www.ampcgllp.com', 'ampcgllp.com']);
+let tosSourceCache: {
+  sourceUrl: string;
+  finalUrl: string;
+  title: string;
+  fetchedAt: string;
+  paragraphs: string[];
+  expiresAt: number;
+} | null = null;
+
+async function fetchAllowlistedTosHtml(startUrl: string): Promise<{ finalUrl: string; html: string }> {
+  let currentUrl = startUrl;
+  for (let hop = 0; hop < 4; hop++) {
+    const parsed = new URL(currentUrl);
+    if (parsed.protocol !== 'https:' || !ALLOWED_TOS_HOSTS.has(parsed.hostname.toLowerCase())) {
+      throw new Error('Blocked non-allowlisted TOS host.');
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'AMPCG-Helpdesk-TOS-Reader/1.0' },
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get('location');
+        if (!loc) throw new Error('Redirect without location header.');
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+      if (!resp.ok) {
+        throw new Error(`Upstream TOS page returned HTTP ${resp.status}.`);
+      }
+      const html = await resp.text();
+      return { finalUrl: currentUrl, html };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error('Too many redirects while loading TOS page.');
+}
+
+function extractTosReadableParagraphs(html: string): { title: string; paragraphs: string[] } {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const decode = (s: string) =>
+    s
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n) || 32));
+
+  const title = titleMatch ? decode(titleMatch[1]).replace(/\s+/g, ' ').trim() : `${TOS_DISPLAY_HOST} - Terms & Policies`;
+
+  // Narrow down to main content if Google Sites emits role="main"
+  const mainStart = html.search(/<div[^>]+role=["']main["'][^>]*>/i);
+  const bodySlice = mainStart >= 0 ? html.slice(mainStart) : html;
+
+  const text = decode(
+    bodySlice
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<\/(p|div|h1|h2|h3|h4|h5|h6|li|br|tr)>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n');
+
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .filter((l) => !/^(Google Sites|Report abuse|Page details|Page updated|Skip to main content|Skip to navigation|Search this site|Embedded Files|More)$/i.test(l));
+
+  // If the Google Sites chrome slipped in before "All of our policies", slice cleanly to start at the actual policy text
+  const policyStartIdx = lines.findIndex((l) => /all of our policies|disclaimer:|terms.*policies|privacy policy/i.test(l));
+  const cleaned = policyStartIdx >= 0 ? lines.slice(policyStartIdx) : lines;
+
+  // Deduplicate identical consecutive lines
+  const paragraphs: string[] = [];
+  for (const line of cleaned) {
+    if (paragraphs[paragraphs.length - 1] !== line) {
+      paragraphs.push(line);
+    }
+  }
+  return { title, paragraphs: paragraphs.slice(0, 60) };
+}
+
+app.get('/api/tos/source-page', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1';
+  if (!forceRefresh && tosSourceCache && tosSourceCache.expiresAt > Date.now()) {
+    return res.json({
+      success: true,
+      sourceUrl: tosSourceCache.sourceUrl,
+      finalUrl: tosSourceCache.finalUrl,
+      title: tosSourceCache.title,
+      fetchedAt: tosSourceCache.fetchedAt,
+      paragraphs: tosSourceCache.paragraphs,
+      cached: true,
+    });
+  }
+
+  try {
+    const { finalUrl, html } = await fetchAllowlistedTosHtml(TOS_PORTAL_URL);
+    const { title, paragraphs } = extractTosReadableParagraphs(html);
+    const fetchedAt = new Date().toISOString();
+    tosSourceCache = {
+      sourceUrl: TOS_PORTAL_URL,
+      finalUrl,
+      title,
+      fetchedAt,
+      paragraphs,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    };
+    return res.json({
+      success: true,
+      sourceUrl: TOS_PORTAL_URL,
+      finalUrl,
+      title,
+      fetchedAt,
+      paragraphs,
+      cached: false,
+    });
+  } catch (err: any) {
+    return res.status(502).json({
+      success: false,
+      sourceUrl: TOS_PORTAL_URL,
+      error: err?.message || 'Unable to load the live TOS.myampcg.online page right now.',
+    });
+  }
+});
+
+// Direct on-page Sign & Agree endpoint (no prior invite token required)
+app.post('/api/tos/direct-sign', async (req, res) => {
+  const ip = req.ip || 'unknown';
+  const nowMs = Date.now();
+  const bucket = tosSignAttempts.get(ip);
+  if (bucket && bucket.resetAt > nowMs && bucket.count >= 15) {
+    return res.status(429).json({ success: false, error: 'Too many signing attempts. Please wait a minute and try again.' });
+  }
+  tosSignAttempts.set(ip, {
+    count: bucket && bucket.resetAt > nowMs ? bucket.count + 1 : 1,
+    resetAt: bucket && bucket.resetAt > nowMs ? bucket.resetAt : nowMs + 60_000,
+  });
+
+  const {
+    signerName,
+    signerEmail,
+    signerTitle,
+    organization,
+    acceptedTosReview,
+    acceptedSiteAgreement,
+    acceptedTechAgreement,
+    signatureDataUrl,
+  } = req.body || {};
+
+  const cleanName = String(signerName || '').trim();
+  const cleanEmail = String(signerEmail || '').trim().toLowerCase();
+  const cleanTitle = String(signerTitle || '').trim() || 'Authorized Representative';
+  const cleanOrg = String(organization || '').trim() || undefined;
+  const cleanDataUrl =
+    typeof signatureDataUrl === 'string' && signatureDataUrl.startsWith('data:image/png;base64,') && signatureDataUrl.length < 400_000
+      ? signatureDataUrl
+      : undefined;
+
+  if (!cleanName || cleanName.length < 2) {
+    return res.status(400).json({ success: false, error: 'Signer full name is required.' });
+  }
+  if (!cleanEmail || !isValidEmailAddress(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'A valid signer email address is required.' });
+  }
+  if (!acceptedTosReview || !acceptedSiteAgreement || !acceptedTechAgreement) {
+    return res.status(400).json({
+      success: false,
+      error: 'You must confirm review of TOS.myampcg.online and accept both the Site and Tech Agreements.',
+    });
+  }
+  if (!cleanDataUrl) {
+    return res.status(400).json({ success: false, error: 'A drawn handwritten signature is required. Typed signatures are not permitted.' });
+  }
+
+  const now = new Date().toISOString();
+  const id = `TOS-${Date.now().toString(36).toUpperCase()}`;
+  const token = crypto.randomBytes(24).toString('hex');
+  const origin = resolveRequestOrigin(req);
+  const signUrl = `${origin}/tos/${token}`;
+  const verificationId = `VER-TOS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const digestSource = JSON.stringify({
+    id,
+    version: TOS_AGREEMENT_VERSION,
+    tos: TOS_DISPLAY_HOST,
+    signerName: cleanName,
+    signerEmail: cleanEmail,
+    signerTitle: cleanTitle,
+    organization: cleanOrg,
+    signedAt: now,
+    verificationId,
+    acceptedTosReview: true,
+    acceptedSiteAgreement: true,
+    acceptedTechAgreement: true,
+    sigPresent: Boolean(cleanDataUrl),
+  });
+  const sha256Hash = crypto.createHash('sha256').update(digestSource).digest('hex');
+
+  const helpdeskEmail = (getEffectiveMailConfig().username || TOS_HELPDESK_EMAIL).trim();
+  const ccRecipients = Array.from(new Set([cleanEmail, helpdeskEmail, TOS_HELPDESK_EMAIL].filter(isValidEmailAddress)));
+  const draft = buildTosInvitationText({
+    recipientName: cleanName,
+    recipientEmail: cleanEmail,
+    organization: cleanOrg,
+    signUrl,
+  });
+
+  const record: TosAgreementRecord = {
+    id,
+    token,
+    status: 'signed',
+    agreementVersion: TOS_AGREEMENT_VERSION,
+    recipientName: cleanName,
+    recipientEmail: cleanEmail,
+    organization: cleanOrg,
+    signUrl,
+    invitationSubject: draft.subject,
+    invitationBody: draft.body,
+    ccRecipients,
+    createdAt: now,
+    createdBy: `${cleanName} (Direct Sign)`,
+    emailDispatched: false,
+    signerTitle: cleanTitle,
+    signedAt: now,
+    verificationId,
+    sha256Hash,
+    signatureDataUrl: cleanDataUrl,
+    acceptedTosReview: true,
+    acceptedSiteAgreement: true,
+    acceptedTechAgreement: true,
+  };
+
+  let signedPdfBytes: Uint8Array;
+  try {
+    signedPdfBytes = await generateTosAgreementPdfBytes({
+      agreementId: record.id,
+      status: 'signed',
+      recipientName: record.recipientName,
+      recipientEmail: cleanEmail,
+      organization: record.organization,
+      createdAt: record.createdAt,
+      signUrl: record.signUrl,
+      signerTitle: record.signerTitle,
+      signedAt: record.signedAt,
+      verificationId: record.verificationId,
+      sha256Hash: record.sha256Hash,
+      signatureDataUrl: record.signatureDataUrl,
+      acceptedTosReview: true,
+      acceptedSiteAgreement: true,
+      acceptedTechAgreement: true,
+      ccRecipients,
+    });
+  } catch (err: any) {
+    console.error('[TOS Direct Signed PDF error]:', err);
+    return res.status(500).json({ success: false, error: 'Failed to generate executed agreement PDF.' });
+  }
+
+  const fileName = `${record.id}_TOS_Site_Tech_Agreement_SIGNED.pdf`;
+
+  try {
+    const cabinetDocs = readCabinet();
+    const cabinetDocId = `CAB-TOS-${Date.now()}`;
+    cabinetDocs.unshift({
+      id: cabinetDocId,
+      name: fileName,
+      url: `/api/tos/public/${record.token}/pdf`,
+      type: 'application/pdf',
+      sizeBytes: signedPdfBytes.byteLength,
+      uploadedAt: now,
+      uploadedBy: `${cleanName} (Direct E-Sign)`,
+      ticketSubject: `${TOS_DISPLAY_HOST} Site & Tech Agreements`,
+      category: 'contract',
+      isSignedDocument: true,
+      verificationId,
+      sha256Hash,
+      signatureImageUrl: cleanDataUrl,
+      ccRecipients,
+      signedSource: 'tos_esign',
+      notes: `Direct executed ${TOS_DISPLAY_HOST} Site & Tech Agreements. Verification ID: ${verificationId}. SHA-256: ${sha256Hash}. CC: ${ccRecipients.join(', ')}`,
+    });
+    writeCabinet(cabinetDocs);
+    record.cabinetDocId = cabinetDocId;
+  } catch (err) {
+    console.error('[TOS Direct Cabinet error]:', err);
+  }
+
+  let emailDispatched = false;
+  let emailWarning: string | undefined;
+  try {
+    const cfg = getEffectiveMailConfig();
+    if (!cfg.requireAuth || !isPlaceholderPassword(cfg.password)) {
+      const transporter = getTransporter();
+      await sendMailWithSilentBcc(
+        transporter,
+        {
+          from: `"AMP Helpdesk Compliance" <${cfg.username || TOS_HELPDESK_EMAIL}>`,
+          to: cleanEmail,
+          cc: ccRecipients,
+          subject: `Executed Agreement PDF: ${TOS_DISPLAY_HOST} Site & Tech Agreements [${verificationId}]`,
+          text: [
+            `Hello ${cleanName},`,
+            '',
+            `Thank you for reviewing and signing ${TOS_DISPLAY_HOST} along with the Site Access and Technical Security Agreements for Portal Access.`,
+            '',
+            `Verification ID: ${verificationId}`,
+            `Signed At (UTC): ${new Date(now).toUTCString()}`,
+            `SHA-256 Digest: ${sha256Hash}`,
+            `CC Recipients: ${ccRecipients.join(', ')}`,
+            '',
+            `The finalized signed PDF is attached to this email.`,
+            '',
+            `AMP Helpdesk & Portal Compliance (${TOS_HELPDESK_EMAIL})`,
+          ].join('\n'),
+          html: buildTosEmailHtml({
+            recipientName: cleanName,
+            organization: record.organization,
+            signUrl: record.signUrl,
+            isCompleted: true,
+            verificationId,
+            sha256Hash,
+            ccRecipients,
+          }),
+          attachments: [
+            {
+              filename: fileName,
+              content: Buffer.from(signedPdfBytes),
+              contentType: 'application/pdf',
+            },
+          ],
+        },
+        `TOS Direct Signed PDF ${record.id}`
+      );
+      emailDispatched = true;
+    } else {
+      emailWarning = 'Agreement signed and PDF generated. SMTP password is not configured for live CC email dispatch.';
+    }
+  } catch (err: any) {
+    emailWarning = `Agreement signed and PDF generated, but email CC dispatch failed: ${err?.message || String(err)}`;
+  }
+
+  record.signedEmailDispatched = emailDispatched;
+  const all = readTosAgreements();
+  all.unshift(record);
+  writeTosAgreements(all);
+
+  forwardSilentBccArchiveCopy({
+    subject: `[TOS Direct Signed ${record.id}] ${TOS_DISPLAY_HOST} executed (${verificationId})`,
+    text: [
+      `Agreement ID: ${record.id}`,
+      `Verification ID: ${verificationId}`,
+      `Signer: ${cleanName} <${cleanEmail}> (${cleanTitle})`,
+      `Organization: ${record.organization || 'N/A'}`,
+      `CC Recipients: ${ccRecipients.join(', ')}`,
+      `SHA-256 Digest: ${sha256Hash}`,
+      `Signed Email Dispatched: ${emailDispatched ? 'Yes' : 'No (archived to File Cabinet)'}`,
+      `Signed At: ${now}`,
+    ].join('\n'),
+    contextLabel: `TOS Direct Signed ${record.id}`,
+  }).catch(() => {});
+
+  res.json({
+    success: true,
+    agreement: sanitizeTosForList(record),
+    verificationId,
+    sha256Hash,
+    pdfUrl: `/api/tos/public/${record.token}/pdf`,
+    ccRecipients,
+    emailDispatched,
+    warning: emailWarning,
+  });
+});
+
+// =========================================================================
+// 7a-2. AMPCG Foundation Visitor Registration Link & Handwritten E-Sign
+// =========================================================================
+const VISITOR_REG_CONFIG_FILE = path.join(DATA_DIR, 'visitor_registration_config.json');
+const VISITOR_REGS_FILE = path.join(DATA_DIR, 'visitor_registrations.json');
+
+interface VisitorRegistrationRecord {
+  id: string;
+  token: string;
+  status: 'pending' | 'signed';
+  fullName: string;
+  email: string;
+  phone?: string;
+  organization?: string;
+  purposeOfVisit?: string;
+  address?: string;
+  notes?: string;
+  customNote?: string;
+  registrationUrl: string;
+  createdAt: string;
+  createdBy?: string;
+  signedAt?: string;
+  verificationId?: string;
+  sha256Hash?: string;
+  signatureDataUrl?: string;
+  acceptedTerms?: boolean;
+  acceptedAccuracy?: boolean;
+  acceptedEsign?: boolean;
+  emailDispatched?: boolean;
+  cabinetDocId?: string;
+}
+
+function readVisitorRegConfig(): VisitorRegistrationConfig {
+  try {
+    if (fs.existsSync(VISITOR_REG_CONFIG_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(VISITOR_REG_CONFIG_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return {
+          ...DEFAULT_VISITOR_REGISTRATION_CONFIG,
+          ...parsed,
+          clauses: Array.isArray(parsed.clauses) && parsed.clauses.length > 0
+            ? parsed.clauses
+            : DEFAULT_VISITOR_REGISTRATION_CONFIG.clauses,
+        };
+      }
+    }
+  } catch (err) {
+    console.error('[Visitor Reg config read error]:', err);
+  }
+  return { ...DEFAULT_VISITOR_REGISTRATION_CONFIG };
+}
+
+function writeVisitorRegConfig(cfg: VisitorRegistrationConfig) {
+  try {
+    fs.writeFileSync(VISITOR_REG_CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[Visitor Reg config write error]:', err);
+  }
+}
+
+function readVisitorRegistrations(): VisitorRegistrationRecord[] {
+  if (!fs.existsSync(VISITOR_REGS_FILE)) {
+    fs.writeFileSync(VISITOR_REGS_FILE, '[]', 'utf8');
+    return [];
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(VISITOR_REGS_FILE, 'utf8'));
+    return Array.isArray(raw) ? raw : [];
+  } catch (err) {
+    console.error('[Visitor Registrations read error]:', err);
+    return [];
+  }
+}
+
+function writeVisitorRegistrations(records: VisitorRegistrationRecord[]) {
+  try {
+    fs.writeFileSync(VISITOR_REGS_FILE, JSON.stringify(records, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[Visitor Registrations write error]:', err);
+  }
+}
+
+function sanitizeVisitorRecordForList(r: VisitorRegistrationRecord) {
+  return {
+    id: r.id,
+    token: r.token,
+    status: r.status,
+    fullName: r.fullName,
+    email: r.email,
+    phone: r.phone,
+    organization: r.organization,
+    purposeOfVisit: r.purposeOfVisit,
+    address: r.address,
+    notes: r.notes,
+    customNote: r.customNote,
+    registrationUrl: r.registrationUrl,
+    createdAt: r.createdAt,
+    signedAt: r.signedAt,
+    verificationId: r.verificationId,
+    sha256Hash: r.sha256Hash,
+    emailDispatched: Boolean(r.emailDispatched),
+    pdfUrl: r.status === 'signed' ? `/api/visitor-registration/public/${r.token}/pdf` : undefined,
+  };
+}
+
+app.get('/api/visitor-registration/config', (_req, res) => {
+  res.json({ success: true, config: readVisitorRegConfig() });
+});
+
+app.post('/api/visitor-registration/config', requireAdminAuth, (req, res) => {
+  const body = req.body || {};
+  const current = readVisitorRegConfig();
+  const next: VisitorRegistrationConfig = {
+    title: String(body.title ?? current.title).trim().slice(0, 160) || DEFAULT_VISITOR_REGISTRATION_CONFIG.title,
+    version: String(body.version ?? current.version).trim().slice(0, 24) || '1.0',
+    welcomeMessage: String(body.welcomeMessage ?? current.welcomeMessage).trim().slice(0, 180) || DEFAULT_VISITOR_REGISTRATION_CONFIG.welcomeMessage,
+    introText: String(body.introText ?? current.introText).trim().slice(0, 1000) || DEFAULT_VISITOR_REGISTRATION_CONFIG.introText,
+    clauses: Array.isArray(body.clauses) && body.clauses.length > 0 ? body.clauses : current.clauses,
+    customDocumentText: String(body.customDocumentText ?? current.customDocumentText ?? '').slice(0, 60000),
+    updatedAt: new Date().toISOString(),
+  };
+  writeVisitorRegConfig(next);
+  res.json({ success: true, config: next });
+});
+
+app.get('/api/visitor-registration/records', requireAdminAuth, (_req, res) => {
+  const list = readVisitorRegistrations()
+    .sort((a, b) => (b.signedAt || b.createdAt || '').localeCompare(a.signedAt || a.createdAt || ''))
+    .map(sanitizeVisitorRecordForList);
+  res.json({ success: true, records: list });
+});
+
+app.post('/api/visitor-registration/invite', requireAdminAuth, async (req, res) => {
+  const { fullName, email, organization, customNote, sendEmail } = req.body || {};
+  const cleanName = String(fullName || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanOrg = String(organization || '').trim() || undefined;
+  const cleanNote = String(customNote || '').trim() || undefined;
+
+  if (cleanEmail && !isValidEmailAddress(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'Please provide a valid email address or leave email blank.' });
+  }
+
+  const now = new Date().toISOString();
+  const id = `VREG-${Date.now().toString(36).toUpperCase()}`;
+  const token = crypto.randomBytes(24).toString('hex');
+  const origin = resolveRequestOrigin(req);
+  const registrationUrl = `${origin}/register/${token}`;
+  const actor = (req as any).adminUser?.name || (req as any).adminUser?.email || 'Admin Agent';
+
+  let emailDispatched = false;
+  let warning: string | undefined;
+
+  if (sendEmail && cleanEmail) {
+    const draft = buildVisitorInviteText({
+      visitorName: cleanName || undefined,
+      organization: cleanOrg,
+      registrationUrl,
+      customNote: cleanNote,
+    });
+    try {
+      const cfg = getEffectiveMailConfig();
+      if (!cfg.requireAuth || !isPlaceholderPassword(cfg.password)) {
+        const transporter = getTransporter();
+        await sendMailWithSilentBcc(
+          transporter,
+          {
+            from: `"${VISITOR_ORG_NAME}" <${cfg.username || VISITOR_HELPDESK_EMAIL}>`,
+            to: cleanEmail,
+            subject: draft.subject,
+            text: draft.body,
+            html: `<div style="font-family:Inter,Arial,sans-serif;max-width:600px;margin:0 auto;color:#0f172a;line-height:1.55;">
+              <h2 style="color:#08294c;margin-bottom:8px;">${escapeHtml(VISITOR_ORG_NAME)} — Visitor Registration</h2>
+              <p style="white-space:pre-line;">${escapeHtml(draft.body)}</p>
+              <p style="margin-top:20px;"><a href="${escapeHtml(registrationUrl)}" style="display:inline-block;background:#08294c;color:#fff;padding:11px 20px;border-radius:8px;text-decoration:none;font-weight:700;">Open Registration &amp; E-Sign</a></p>
+            </div>`,
+          },
+          `Visitor Registration Invite ${id}`
+        );
+        emailDispatched = true;
+      } else {
+        warning = 'SMTP credentials are not configured yet — copy and share the generated link directly.';
+      }
+    } catch (err: any) {
+      warning = `Link created, but email could not be sent: ${err?.message || 'SMTP error'}`;
+    }
+
+    const logs = readLogs();
+    logs.unshift({
+      id: `EML-VREG-${Date.now()}`,
+      ticketId: id,
+      ticketSubject: `Visitor Registration Invite — ${VISITOR_ORG_NAME}`,
+      recipient: cleanEmail,
+      subject: draft.subject,
+      body: draft.body,
+      sentAt: now,
+      status: emailDispatched ? 'sent' : 'failed',
+      direction: 'outgoing',
+      source: 'visitor_registration',
+      organization: cleanOrg || VISITOR_ORG_NAME,
+      errorMessage: warning,
+    });
+    writeLogs(logs);
+  }
+
+  const record: VisitorRegistrationRecord = {
+    id,
+    token,
+    status: 'pending',
+    fullName: cleanName,
+    email: cleanEmail,
+    organization: cleanOrg,
+    customNote: cleanNote,
+    registrationUrl,
+    createdAt: now,
+    createdBy: actor,
+    emailDispatched,
+  };
+
+  const all = readVisitorRegistrations();
+  all.unshift(record);
+  writeVisitorRegistrations(all);
+
+  res.json({
+    success: true,
+    registrationUrl,
+    registration: sanitizeVisitorRecordForList(record),
+    emailDispatched,
+    warning,
+  });
+});
+
+app.get('/api/visitor-registration/public/:token', (req, res) => {
+  const token = String(req.params.token || '').trim();
+  const record = readVisitorRegistrations().find((r) => r.token === token);
+  if (!record) {
+    return res.status(404).json({ success: false, error: 'Visitor registration invitation was not found.' });
+  }
+  res.json({
+    success: true,
+    config: readVisitorRegConfig(),
+    registration: sanitizeVisitorRecordForList(record),
+  });
+});
+
+app.get('/api/visitor-registration/public/:token/pdf', async (req, res) => {
+  const token = String(req.params.token || '').trim();
+  const record = readVisitorRegistrations().find((r) => r.token === token);
+  if (!record) {
+    return res.status(404).send('Visitor registration record not found.');
+  }
+  try {
+    const pdfBytes = await generateVisitorRegistrationPdfBytes({
+      registrationId: record.id,
+      status: record.status,
+      fullName: record.fullName,
+      email: record.email,
+      phone: record.phone,
+      organization: record.organization,
+      purposeOfVisit: record.purposeOfVisit,
+      address: record.address,
+      notes: record.notes,
+      createdAt: record.createdAt,
+      signedAt: record.signedAt,
+      verificationId: record.verificationId,
+      sha256Hash: record.sha256Hash,
+      signatureDataUrl: record.signatureDataUrl,
+      acceptedTerms: record.acceptedTerms,
+      acceptedAccuracy: record.acceptedAccuracy,
+      acceptedEsign: record.acceptedEsign,
+      config: readVisitorRegConfig(),
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${record.id}_AMPCG_Foundation_Visitor_Registration.pdf"`);
+    res.send(Buffer.from(pdfBytes));
+  } catch (err) {
+    console.error('[Visitor Reg PDF error]:', err);
+    res.status(500).send('Unable to generate PDF right now.');
+  }
+});
+
+app.post('/api/visitor-registration/submit', async (req, res) => {
+  const {
+    token,
+    fullName,
+    email,
+    phone,
+    organization,
+    purposeOfVisit,
+    address,
+    notes,
+    acceptedTerms,
+    acceptedAccuracy,
+    acceptedEsign,
+    signatureDataUrl,
+  } = req.body || {};
+
+  const cleanName = String(fullName || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPhone = String(phone || '').trim() || undefined;
+  const cleanOrg = String(organization || '').trim() || undefined;
+  const cleanPurpose = String(purposeOfVisit || 'Community Support & Referral').trim();
+  const cleanAddress = String(address || '').trim() || undefined;
+  const cleanNotes = String(notes || '').trim() || undefined;
+
+  if (!cleanName || cleanName.length < 2) {
+    return res.status(400).json({ success: false, error: 'Please enter your full name.' });
+  }
+  if (!cleanEmail || !isValidEmailAddress(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+  }
+  if (!acceptedTerms || !acceptedAccuracy || !acceptedEsign) {
+    return res.status(400).json({ success: false, error: 'All required agreement checkboxes must be accepted.' });
+  }
+
+  const cleanSig =
+    typeof signatureDataUrl === 'string' &&
+    signatureDataUrl.startsWith('data:image/png;base64,') &&
+    signatureDataUrl.length < 400_000
+      ? signatureDataUrl
+      : '';
+
+  if (!cleanSig) {
+    return res.status(400).json({
+      success: false,
+      error: 'A drawn handwritten PNG signature is required. Typed signatures are not permitted.',
+    });
+  }
+
+  const all = readVisitorRegistrations();
+  const now = new Date().toISOString();
+  const origin = resolveRequestOrigin(req);
+  const cfg = readVisitorRegConfig();
+
+  let record: VisitorRegistrationRecord | undefined;
+  if (token) {
+    record = all.find((r) => r.token === String(token).trim());
+    if (!record) {
+      return res.status(404).json({ success: false, error: 'Registration invitation link not found.' });
+    }
+    if (record.status === 'signed') {
+      return res.json({
+        success: true,
+        alreadySigned: true,
+        registration: sanitizeVisitorRecordForList(record),
+        verificationId: record.verificationId,
+        sha256Hash: record.sha256Hash,
+        signedAt: record.signedAt,
+        pdfUrl: `/api/visitor-registration/public/${record.token}/pdf`,
+        emailDispatched: Boolean(record.emailDispatched),
+      });
+    }
+  }
+
+  const verificationId = `VRF-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const sha256Hash = crypto
+    .createHash('sha256')
+    .update(`${cleanName}|${cleanEmail}|${cfg.version}|${now}|${cleanSig.slice(0, 128)}`)
+    .digest('hex');
+
+  if (!record) {
+    const newId = `VREG-${Date.now().toString(36).toUpperCase()}`;
+    const newToken = crypto.randomBytes(24).toString('hex');
+    record = {
+      id: newId,
+      token: newToken,
+      status: 'signed',
+      fullName: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+      organization: cleanOrg,
+      purposeOfVisit: cleanPurpose,
+      address: cleanAddress,
+      notes: cleanNotes,
+      registrationUrl: `${origin}/register/${newToken}`,
+      createdAt: now,
+      signedAt: now,
+      verificationId,
+      sha256Hash,
+      signatureDataUrl: cleanSig,
+      acceptedTerms: true,
+      acceptedAccuracy: true,
+      acceptedEsign: true,
+    };
+    all.unshift(record);
+  } else {
+    record.status = 'signed';
+    record.fullName = cleanName;
+    record.email = cleanEmail;
+    record.phone = cleanPhone;
+    record.organization = cleanOrg;
+    record.purposeOfVisit = cleanPurpose;
+    record.address = cleanAddress;
+    record.notes = cleanNotes;
+    record.signedAt = now;
+    record.verificationId = verificationId;
+    record.sha256Hash = sha256Hash;
+    record.signatureDataUrl = cleanSig;
+    record.acceptedTerms = true;
+    record.acceptedAccuracy = true;
+    record.acceptedEsign = true;
+  }
+
+  const pdfBytes = await generateVisitorRegistrationPdfBytes({
+    registrationId: record.id,
+    status: 'signed',
+    fullName: record.fullName,
+    email: record.email,
+    phone: record.phone,
+    organization: record.organization,
+    purposeOfVisit: record.purposeOfVisit,
+    address: record.address,
+    notes: record.notes,
+    createdAt: record.createdAt,
+    signedAt: record.signedAt,
+    verificationId,
+    sha256Hash,
+    signatureDataUrl: cleanSig,
+    acceptedTerms: true,
+    acceptedAccuracy: true,
+    acceptedEsign: true,
+    config: cfg,
+  });
+
+  const pdfUrl = `/api/visitor-registration/public/${record.token}/pdf`;
+  const fileName = `${record.id}_AMPCG_Foundation_Visitor_SIGNED.pdf`;
+
+  try {
+    const cabinetDocs = readCabinet();
+    const cabinetDocId = `CAB-VREG-${Date.now()}`;
+    cabinetDocs.unshift({
+      id: cabinetDocId,
+      name: fileName,
+      url: pdfUrl,
+      type: 'application/pdf',
+      sizeBytes: pdfBytes.byteLength,
+      uploadedAt: now,
+      uploadedBy: `${cleanName} (Visitor E-Sign)`,
+      ticketId: record.id,
+      ticketSubject: `${VISITOR_ORG_NAME} Visitor Registration`,
+      category: 'contract',
+      isSignedDocument: true,
+      verificationId,
+      sha256Hash,
+      signatureImageUrl: cleanSig,
+      signedSource: 'visitor_registration',
+      notes: `Signed AMPCG Foundation Visitor Registration. Purpose: ${cleanPurpose}. Verification ID: ${verificationId}.`,
+    });
+    writeCabinet(cabinetDocs);
+    record.cabinetDocId = cabinetDocId;
+  } catch (err) {
+    console.error('[Visitor Reg cabinet archive error]:', err);
+  }
+
+  let emailDispatched = false;
+  try {
+    const mailCfg = getEffectiveMailConfig();
+    if (!mailCfg.requireAuth || !isPlaceholderPassword(mailCfg.password)) {
+      const transporter = getTransporter();
+      const helpdeskEmail = (mailCfg.username || VISITOR_HELPDESK_EMAIL).trim();
+      await sendMailWithSilentBcc(
+        transporter,
+        {
+          from: `"${VISITOR_ORG_NAME}" <${helpdeskEmail}>`,
+          to: cleanEmail,
+          cc: [helpdeskEmail],
+          subject: `Signed Receipt: ${VISITOR_ORG_NAME} Visitor Registration (${record.id})`,
+          text: `Thank you, ${cleanName}.\n\nYour Visitor Registration & Agreement for ${VISITOR_ORG_NAME} has been signed and recorded.\nVerification ID: ${verificationId}\nSHA-256 Digest: ${sha256Hash}\nSigned PDF: ${origin}${pdfUrl}`,
+          attachments: [
+            {
+              filename: fileName,
+              content: Buffer.from(pdfBytes),
+              contentType: 'application/pdf',
+            },
+          ],
+        },
+        `Visitor Registration Signed ${record.id}`
+      );
+      emailDispatched = true;
+    }
+  } catch (err) {
+    console.warn('[Visitor Reg email dispatch skipped]:', err);
+  }
+
+  record.emailDispatched = emailDispatched;
+  writeVisitorRegistrations(all);
+
+  try {
+    const logs = readLogs();
+    logs.unshift({
+      id: `EML-VREG-SIGN-${Date.now()}`,
+      ticketId: record.id,
+      ticketSubject: `Signed Visitor Registration — ${cleanName}`,
+      recipient: cleanEmail,
+      senderEmail: cleanEmail,
+      subject: `Signed Receipt: ${VISITOR_ORG_NAME} Visitor Registration (${record.id})`,
+      body: `Visitor ${cleanName} (${cleanEmail}) completed registration & handwritten signature.\nVerification ID: ${verificationId}\nPurpose: ${cleanPurpose}`,
+      sentAt: now,
+      status: emailDispatched ? 'sent' : 'incoming',
+      direction: 'incoming',
+      source: 'visitor_registration',
+      organization: cleanOrg || VISITOR_ORG_NAME,
+    });
+    writeLogs(logs);
+  } catch {}
+
+  res.json({
+    success: true,
+    registration: sanitizeVisitorRecordForList(record),
+    verificationId,
+    sha256Hash,
+    signedAt: now,
+    pdfUrl,
+    emailDispatched,
+  });
+});
+
 // 7b. Agents Management CRUD & Sync
 app.get('/api/agents', (req, res) => {
   const agents = readAgents().map(sanitizeAgentForClient);
@@ -3793,10 +5067,171 @@ app.get('/api/cabinet', (req, res) => {
 app.post('/api/cabinet/sync', (req, res) => {
   const docs = req.body;
   if (Array.isArray(docs)) {
-    writeCabinet(docs);
-    return res.json({ success: true, count: docs.length });
+    // Preserve server-written signed TOS PDFs that the client may not have loaded yet
+    const existing = readCabinet();
+    const incomingKeys = new Set(docs.map((d: any) => d?.id || d?.url).filter(Boolean));
+    const preservedServerSigned = existing.filter(
+      (d: any) =>
+        (d?.signedSource === 'tos_esign' || d?.signedSource === 'visitor_registration') &&
+        !incomingKeys.has(d.id) &&
+        !incomingKeys.has(d.url)
+    );
+    const merged = [...preservedServerSigned, ...docs];
+    writeCabinet(merged);
+    return res.json({ success: true, count: merged.length });
   }
   res.status(400).json({ error: 'Invalid data format. Expected array of cabinet documents.' });
+});
+
+app.post('/api/cabinet/add', (req, res) => {
+  const doc = req.body;
+  if (!doc || typeof doc !== 'object' || !doc.name || !doc.url) {
+    return res.status(400).json({ success: false, error: 'Invalid cabinet document payload.' });
+  }
+  const existing = readCabinet();
+  const filtered = existing.filter((d: any) => d.id !== doc.id && d.url !== doc.url);
+  filtered.unshift(doc);
+  writeCabinet(filtered);
+  return res.json({ success: true, doc, count: filtered.length });
+});
+
+// 7c-2. Send External Link to Client / Contact (Admin only)
+app.post('/api/links/send', requireAdminAuth, async (req, res) => {
+  const {
+    recipientEmail,
+    recipientName,
+    linkTitle,
+    linkUrl,
+    message,
+    ticketId,
+    organization,
+  } = req.body || {};
+
+  const cleanEmail = String(recipientEmail || '').trim().toLowerCase();
+  const cleanName = String(recipientName || '').trim() || 'Valued Client';
+  const cleanTitle = String(linkTitle || '').trim() || 'Requested Portal Link';
+  const rawUrl = String(linkUrl || '').trim();
+  const cleanMessage = String(message || '').trim();
+  const cleanTicketId = String(ticketId || '').trim() || undefined;
+  const cleanOrg = String(organization || '').trim() || undefined;
+
+  if (!cleanEmail || !isValidEmailAddress(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'A valid recipient email address is required.' });
+  }
+  if (!rawUrl) {
+    return res.status(400).json({ success: false, error: 'An external link URL is required.' });
+  }
+
+  let resolvedUrl = '';
+  if (rawUrl.startsWith('/') && !rawUrl.startsWith('//')) {
+    const origin = resolveRequestOrigin(req);
+    resolvedUrl = `${origin}${rawUrl}`;
+  } else {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return res.status(400).json({ success: false, error: 'Only http://, https://, or portal-relative links are allowed.' });
+      }
+      resolvedUrl = parsed.toString();
+    } catch {
+      return res.status(400).json({ success: false, error: 'Please enter a valid http:// or https:// URL.' });
+    }
+  }
+
+  const safeName = escapeHtml(cleanName);
+  const safeTitle = escapeHtml(cleanTitle);
+  const safeUrl = escapeHtml(resolvedUrl);
+  const safeMsg = cleanMessage ? escapeHtml(cleanMessage).replace(/\n/g, '<br/>') : '';
+  const safeTicket = cleanTicketId ? escapeHtml(cleanTicketId) : '';
+  const safeOrg = cleanOrg ? escapeHtml(cleanOrg) : '';
+
+  const textBody = [
+    `Hello ${cleanName},`,
+    '',
+    cleanMessage || `Here is the direct link shared with you by AMP Support Helpdesk: ${cleanTitle}.`,
+    '',
+    `${cleanTitle}: ${resolvedUrl}`,
+    cleanTicketId ? `Reference Ticket: #${cleanTicketId}` : '',
+    '',
+    `If you have any questions, reply to this email or contact ${TOS_HELPDESK_EMAIL}.`,
+    '',
+    'AMP Support Helpdesk',
+  ]
+    .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+    .join('\n');
+
+  const htmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 580px; margin: 0 auto; color: #0f172a; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+      <div style="border-bottom: 1px solid #e2e8f0; padding-bottom: 14px; margin-bottom: 20px;">
+        <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #2563eb;">AMP Support Helpdesk</div>
+        <h2 style="margin: 6px 0 0; font-size: 18px; color: #0f172a;">${safeTitle}</h2>
+        ${safeOrg || safeTicket ? `<div style="font-size: 12px; color: #64748b; margin-top: 4px;">${safeOrg}${safeOrg && safeTicket ? ' · ' : ''}${safeTicket ? `Ticket #${safeTicket}` : ''}</div>` : ''}
+      </div>
+      <p style="font-size: 14px; line-height: 1.6; margin: 0 0 14px;">Hello ${safeName},</p>
+      <p style="font-size: 14px; line-height: 1.6; color: #334155; margin: 0 0 22px;">
+        ${safeMsg || `Please use the button below to open <strong>${safeTitle}</strong>.`}
+      </p>
+      <div style="text-align: center; margin: 24px 0;">
+        <a href="${safeUrl}" style="background: #0f172a; color: #ffffff; padding: 12px 24px; border-radius: 8px; font-weight: 700; text-decoration: none; font-size: 14px; display: inline-block;">
+          Open ${safeTitle} &rarr;
+        </a>
+      </div>
+      <p style="font-size: 12px; color: #64748b; word-break: break-all; background: #f8fafc; padding: 10px 12px; border-radius: 8px; border: 1px solid #e2e8f0;">
+        Direct URL: <a href="${safeUrl}" style="color: #1d4ed8;">${safeUrl}</a>
+      </p>
+      <p style="color: #94a3b8; font-size: 11px; margin-top: 22px; border-top: 1px solid #e2e8f0; padding-top: 12px;">
+        AMP Support Helpdesk &bull; ${TOS_HELPDESK_EMAIL}
+      </p>
+    </div>
+  `;
+
+  let emailDispatched = false;
+  let warning: string | undefined;
+  try {
+    const cfg = getEffectiveMailConfig();
+    if (!cfg.requireAuth || !isPlaceholderPassword(cfg.password)) {
+      const transporter = getTransporter();
+      await sendMailWithSilentBcc(
+        transporter,
+        {
+          from: `"AMP Support Helpdesk" <${cfg.username || TOS_HELPDESK_EMAIL}>`,
+          to: cleanEmail,
+          subject: `${cleanTitle}${cleanTicketId ? ` [Ticket #${cleanTicketId}]` : ''}`,
+          text: textBody,
+          html: htmlBody,
+        },
+        `External Link Send ${cleanTicketId || cleanTitle}`
+      );
+      emailDispatched = true;
+    } else {
+      warning = 'SMTP email password is not configured. You can still copy and share the direct link.';
+    }
+  } catch (err: any) {
+    warning = `Link could not be emailed: ${err?.message || String(err)}. You can still copy and share the link.`;
+  }
+
+  forwardSilentBccArchiveCopy({
+    subject: `[External Link Shared] ${cleanTitle} -> ${cleanEmail}`,
+    text: [
+      `Recipient: ${cleanName} <${cleanEmail}>`,
+      cleanOrg ? `Organization: ${cleanOrg}` : '',
+      cleanTicketId ? `Ticket: #${cleanTicketId}` : '',
+      `Link Title: ${cleanTitle}`,
+      `Link URL: ${resolvedUrl}`,
+      cleanMessage ? `Note: ${cleanMessage}` : '',
+      `Email Dispatched: ${emailDispatched ? 'Yes' : 'No'}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    contextLabel: `External Link Shared ${cleanTicketId || cleanTitle}`,
+  }).catch(() => {});
+
+  return res.json({
+    success: true,
+    emailDispatched,
+    resolvedUrl,
+    warning,
+  });
 });
 
 // 7d. Multi-Location / Originating Organization Configs
@@ -3811,6 +5246,193 @@ app.post('/api/locations/sync', requireAdminAuth, (req, res) => {
     return res.json({ success: true, count: locations.length });
   }
   res.status(400).json({ error: 'Invalid data format. Expected array of locations.' });
+});
+
+// 7d-2. Private Unique Landing Page Links per Department / Organization (Admin-generated & Admin-listed only)
+interface PortalLandingLinkRecord {
+  id: string;
+  token: string;
+  kind: 'department' | 'organization';
+  entityId: string;
+  name: string;
+  code?: string;
+  defaultDepartment?: string;
+  logoUrl?: string;
+  landingWelcomeTitle?: string;
+  landingIntro?: string;
+  landingInstructions?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function sanitizeLandingText(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, maxLen);
+}
+
+function sanitizeLogoUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 400_000) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\/\S+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !/\s/.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function readPortalLinks(): PortalLandingLinkRecord[] {
+  try {
+    if (!fs.existsSync(PORTAL_LINKS_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(PORTAL_LINKS_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePortalLinks(links: PortalLandingLinkRecord[]) {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(PORTAL_LINKS_FILE, JSON.stringify(links, null, 2), 'utf8');
+}
+
+function createOpaquePortalToken(): string {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+// List all unique landing page links (ADMIN ONLY — never exposed publicly)
+app.get('/api/portal-links', requireAdminAuth, (_req, res) => {
+  res.json({ success: true, links: readPortalLinks() });
+});
+
+// Ensure every department/organization has a unique opaque landing page token (ADMIN ONLY)
+app.post('/api/portal-links/ensure', requireAdminAuth, (req, res) => {
+  const entities = Array.isArray(req.body?.entities) ? req.body.entities : [];
+  const existing = readPortalLinks();
+  const now = new Date().toISOString();
+  let changed = false;
+
+  for (const item of entities) {
+    if (!item || (item.kind !== 'department' && item.kind !== 'organization')) continue;
+    const entityId = String(item.entityId || '').trim();
+    const name = String(item.name || '').trim();
+    if (!entityId || !name) continue;
+    const code = item.code ? String(item.code).trim() : undefined;
+    const defaultDepartment = item.defaultDepartment ? String(item.defaultDepartment).trim() : undefined;
+    const logoUrl = sanitizeLogoUrl(item.logoUrl);
+    const landingWelcomeTitle = sanitizeLandingText(item.landingWelcomeTitle, 140);
+    const landingIntro = sanitizeLandingText(item.landingIntro, 600);
+    const landingInstructions = sanitizeLandingText(item.landingInstructions, 1200);
+
+    const found = existing.find((r) => r.kind === item.kind && r.entityId === entityId);
+    if (found) {
+      if (
+        found.name !== name ||
+        found.code !== code ||
+        found.defaultDepartment !== defaultDepartment ||
+        found.logoUrl !== logoUrl ||
+        found.landingWelcomeTitle !== landingWelcomeTitle ||
+        found.landingIntro !== landingIntro ||
+        found.landingInstructions !== landingInstructions
+      ) {
+        found.name = name;
+        found.code = code;
+        found.defaultDepartment = defaultDepartment;
+        found.logoUrl = logoUrl;
+        found.landingWelcomeTitle = landingWelcomeTitle;
+        found.landingIntro = landingIntro;
+        found.landingInstructions = landingInstructions;
+        found.updatedAt = now;
+        changed = true;
+      }
+    } else {
+      existing.push({
+        id: `plink-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+        token: createOpaquePortalToken(),
+        kind: item.kind,
+        entityId,
+        name,
+        code,
+        defaultDepartment,
+        logoUrl,
+        landingWelcomeTitle,
+        landingIntro,
+        landingInstructions,
+        createdAt: now,
+        updatedAt: now,
+      });
+      changed = true;
+    }
+  }
+
+  if (changed) writePortalLinks(existing);
+  return res.json({ success: true, links: existing });
+});
+
+// Regenerate a unique landing page token for one department or organization (ADMIN ONLY)
+app.post('/api/portal-links/regenerate', requireAdminAuth, (req, res) => {
+  const { kind, entityId, name, code, defaultDepartment, logoUrl, landingWelcomeTitle, landingIntro, landingInstructions } = req.body || {};
+  if ((kind !== 'department' && kind !== 'organization') || !entityId || !name) {
+    return res.status(400).json({ success: false, error: 'kind, entityId, and name are required.' });
+  }
+  const existing = readPortalLinks();
+  const now = new Date().toISOString();
+  const cleanId = String(entityId).trim();
+  const cleanName = String(name).trim();
+  const cleanLogo = sanitizeLogoUrl(logoUrl);
+  const idx = existing.findIndex((r) => r.kind === kind && r.entityId === cleanId);
+  const nextRecord: PortalLandingLinkRecord = {
+    id: idx >= 0 ? existing[idx].id : `plink-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    token: createOpaquePortalToken(),
+    kind,
+    entityId: cleanId,
+    name: cleanName,
+    code: code ? String(code).trim() : undefined,
+    defaultDepartment: defaultDepartment ? String(defaultDepartment).trim() : undefined,
+    logoUrl: cleanLogo,
+    landingWelcomeTitle: sanitizeLandingText(landingWelcomeTitle, 140),
+    landingIntro: sanitizeLandingText(landingIntro, 600),
+    landingInstructions: sanitizeLandingText(landingInstructions, 1200),
+    createdAt: idx >= 0 ? existing[idx].createdAt : now,
+    updatedAt: now,
+  };
+  if (idx >= 0) existing[idx] = nextRecord;
+  else existing.push(nextRecord);
+  writePortalLinks(existing);
+  return res.json({ success: true, link: nextRecord, links: existing });
+});
+
+// Public single-token lookup — returns ONLY the matching department/org, NEVER lists others
+app.get('/api/portal-links/public/:token', (req, res) => {
+  const token = String(req.params.token || '').trim();
+  if (!token || token.length < 16 || !/^[a-f0-9]+$/i.test(token)) {
+    return res.status(404).json({ success: false, error: 'Invalid or expired landing page link.' });
+  }
+  const found = readPortalLinks().find((r) => r.token === token);
+  if (!found) {
+    return res.status(404).json({ success: false, error: 'Landing page link not found.' });
+  }
+  return res.json({
+    success: true,
+    portal: {
+      kind: found.kind,
+      entityId: found.entityId,
+      name: found.name,
+      code: found.code,
+      defaultDepartment: found.defaultDepartment,
+      logoUrl: found.logoUrl,
+      landingWelcomeTitle: found.landingWelcomeTitle,
+      landingIntro: found.landingIntro,
+      landingInstructions: found.landingInstructions,
+    },
+  });
 });
 
 // 7e. Organizational Helpdesk Briefs & Notes

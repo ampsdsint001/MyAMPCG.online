@@ -28,7 +28,6 @@ import {
   GeneratedSignedPdfResult,
   generateSignedPdf,
   loadPdfPageCount,
-  renderTypedSignatureToDataUrl,
 } from '../utils/esignPdf';
 import { captureOriginatingContext, AMP_NOTARY_NOW_URL, buildAmpNotaryNowUrl } from '../utils/correspondence';
 import AmpNotaryNowPanel from './AmpNotaryNowPanel';
@@ -88,9 +87,7 @@ export default function ESignDocumentModal({
   const [signerEmail, setSignerEmail] = useState(defaultSignerEmail);
   const [reviewNotes, setReviewNotes] = useState('');
 
-  // Signature pad
-  const [sigMode, setSigMode] = useState<'draw' | 'type'>('draw');
-  const [typedSig, setTypedSig] = useState(defaultSignerName);
+  // Signature pad (drawn handwritten signatures only)
   const [inkColor, setInkColor] = useState<'#0f172a' | '#1d4ed8'>('#0f172a');
   const [hasDrawnInk, setHasDrawnInk] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -136,7 +133,6 @@ export default function ESignDocumentModal({
     setTransferredNotice(false);
     setSignerName(defaultSignerName || '');
     setSignerEmail(defaultSignerEmail || '');
-    setTypedSig(defaultSignerName || '');
     setReviewNotes('');
     setHasDrawnInk(false);
     setActivePageIndex(0);
@@ -359,10 +355,6 @@ export default function ESignDocumentModal({
   };
 
   const getActiveSignatureDataUrl = (): string => {
-    if (sigMode === 'type') {
-      if (!typedSig.trim()) return '';
-      return renderTypedSignatureToDataUrl(typedSig, inkColor);
-    }
     if (!hasDrawnInk || !canvasRef.current) return '';
     return canvasRef.current.toDataURL('image/png');
   };
@@ -427,7 +419,7 @@ export default function ESignDocumentModal({
     }
     const sigUrl = getActiveSignatureDataUrl();
     if (!sigUrl) {
-      setErrorMsg(sigMode === 'draw' ? 'Please draw your signature in the pad.' : 'Please type your signature.');
+      setErrorMsg('Please draw your signature in the pad.');
       return;
     }
     if (fields.length === 0) {
@@ -464,7 +456,7 @@ export default function ESignDocumentModal({
         notaryCommissionExpires: disposition === 'notarization_request' ? notaryCommissionExpires.trim() : undefined,
         notaryAuthenticated: disposition === 'notarization_request' ? notaryAuthenticated : undefined,
       });
-      setCompletedResult(result);
+      setCompletedResult({ ...result, signaturePngDataUrl: sigUrl });
       setStep('completed');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to generate completed PDF.');
@@ -475,7 +467,7 @@ export default function ESignDocumentModal({
 
   const visibleFields = fields.filter(f => f.pageIndex === activePageIndex);
   const selectedField = fields.find(f => f.id === selectedFieldId) || null;
-  const previewSigUrl = sigMode === 'type' ? (typedSig.trim() ? renderTypedSignatureToDataUrl(typedSig, inkColor) : '') : (hasDrawnInk && canvasRef.current ? canvasRef.current.toDataURL('image/png') : '');
+  const previewSigUrl = hasDrawnInk && canvasRef.current ? canvasRef.current.toDataURL('image/png') : '';
 
   if (signerRole !== 'Agent') {
     return (
@@ -859,10 +851,7 @@ export default function ESignDocumentModal({
                     type="text"
                     autoComplete="off"
                     value={signerName}
-                    onChange={e => {
-                      setSignerName(e.target.value);
-                      if (!typedSig) setTypedSig(e.target.value);
-                    }}
+                    onChange={e => setSignerName(e.target.value)}
                     placeholder="Signer full name"
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
@@ -916,72 +905,30 @@ export default function ESignDocumentModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-lg border border-slate-200">
+                <div className="relative">
+                  <canvas
+                    ref={canvasRef}
+                    width={520}
+                    height={150}
+                    onPointerDown={handleSigDown}
+                    onPointerMove={handleSigMove}
+                    onPointerUp={handleSigUp}
+                    onPointerLeave={handleSigUp}
+                    className="w-full h-28 bg-slate-50 border border-slate-300 rounded-xl cursor-crosshair touch-none"
+                  />
                   <button
                     type="button"
-                    onClick={() => setSigMode('draw')}
-                    className={`py-1.5 text-[11px] font-bold rounded-md cursor-pointer ${
-                      sigMode === 'draw' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                    }`}
+                    onClick={clearSignatureCanvas}
+                    className="absolute top-1.5 right-1.5 px-2 py-0.5 bg-white/90 border border-slate-300 rounded text-[10px] font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
-                    Draw
+                    Clear
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setSigMode('type')}
-                    className={`py-1.5 text-[11px] font-bold rounded-md cursor-pointer ${
-                      sigMode === 'type' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    Type
-                  </button>
-                </div>
-
-                {sigMode === 'draw' ? (
-                  <div className="relative">
-                    <canvas
-                      ref={canvasRef}
-                      width={520}
-                      height={150}
-                      onPointerDown={handleSigDown}
-                      onPointerMove={handleSigMove}
-                      onPointerUp={handleSigUp}
-                      onPointerLeave={handleSigUp}
-                      className="w-full h-28 bg-slate-50 border border-slate-300 rounded-xl cursor-crosshair touch-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={clearSignatureCanvas}
-                      className="absolute top-1.5 right-1.5 px-2 py-0.5 bg-white/90 border border-slate-300 rounded text-[10px] font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                    {!hasDrawnInk && (
-                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] text-slate-400 font-medium">
-                        Draw signature here
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <input
-                      type="text"
-                      autoComplete="off"
-                      value={typedSig}
-                      onChange={e => setTypedSig(e.target.value)}
-                      placeholder="Type signature text"
-                      className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                    <div className="h-20 bg-slate-50 border border-slate-300 rounded-xl flex items-center justify-center px-3 overflow-hidden">
-                      <span
-                        className="text-2xl italic truncate"
-                        style={{ color: inkColor, fontFamily: 'Georgia, serif' }}
-                      >
-                        {typedSig || 'Signature preview'}
-                      </span>
+                  {!hasDrawnInk && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] text-slate-400 font-medium">
+                      Draw signature here
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
 
               {/* Mandatory Agent Review & Disposition Gate */}

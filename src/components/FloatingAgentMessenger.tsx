@@ -30,6 +30,7 @@ import {
   setContinualRingReason,
   unlockAudioContext,
   requestNotificationPermission,
+  SOUND_SETTINGS_EVENT,
 } from '../utils/soundNotifications';
 import PWAInstallButton from './PWAInstallButton';
 
@@ -37,6 +38,7 @@ interface FloatingAgentMessengerProps {
   onOpenTicket?: (ticket: Ticket) => void;
   defaultOpen?: boolean;
   fullPageMode?: boolean;
+  suppressAlerts?: boolean;
 }
 
 function getInitials(name?: string): string {
@@ -50,6 +52,7 @@ export default function FloatingAgentMessenger({
   onOpenTicket,
   defaultOpen = false,
   fullPageMode = false,
+  suppressAlerts = false,
 }: FloatingAgentMessengerProps) {
   const {
     authToken,
@@ -130,10 +133,12 @@ export default function FloatingAgentMessenger({
 
     if (newlyUnread.length > 0) {
       setUnreadIds(prev => Array.from(new Set([...prev, ...newlyUnread])));
-      setDismissedToastId(null);
-      if (soundOn) playNewMessageChime();
+      if (!suppressAlerts) {
+        setDismissedToastId(null);
+        if (soundOn) playNewMessageChime();
+      }
     }
-  }, [tickets, activeId, authToken, soundOn]);
+  }, [tickets, activeId, authToken, soundOn, suppressAlerts]);
 
   useEffect(() => {
     const el = messagesScrollRef.current;
@@ -178,17 +183,25 @@ export default function FloatingAgentMessenger({
     ? pendingUnacceptedLiveChat
     : undefined;
 
+  const pendingIncomingId = pendingUnacceptedLiveChat?.id || null;
+
   useEffect(() => {
-    if (!authToken || isPublicPage) {
+    const syncSound = () => setSoundOn(isSoundEnabled());
+    window.addEventListener(SOUND_SETTINGS_EVENT, syncSound);
+    return () => window.removeEventListener(SOUND_SETTINGS_EVENT, syncSound);
+  }, []);
+
+  useEffect(() => {
+    if (!authToken || isPublicPage || suppressAlerts) {
       setContinualRingReason('messenger-pending-chat', false);
       return;
     }
     unlockAudioContext();
-    setContinualRingReason('messenger-pending-chat', Boolean(pendingUnacceptedLiveChat) && soundOn);
+    setContinualRingReason('messenger-pending-chat', Boolean(pendingIncomingId) && soundOn);
     return () => {
       setContinualRingReason('messenger-pending-chat', false);
     };
-  }, [authToken, isPublicPage, pendingUnacceptedLiveChat, soundOn]);
+  }, [authToken, isPublicPage, suppressAlerts, pendingIncomingId, soundOn]);
 
   const unreadCount = useMemo(() => {
     const openLive = tickets
@@ -262,7 +275,7 @@ export default function FloatingAgentMessenger({
   return (
     <>
       {/* Floating Incoming Messenger Alert Card when minimized */}
-      {!fullPageMode && !isOpen && pendingLiveChat && (
+      {!fullPageMode && !isOpen && !suppressAlerts && pendingLiveChat && (
         <div className="fixed bottom-20 right-5 z-[85] w-[320px] max-w-[calc(100vw-24px)] bg-white border border-blue-200 rounded-2xl shadow-2xl p-4 animate-in fade-in slide-in-from-bottom-2">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">

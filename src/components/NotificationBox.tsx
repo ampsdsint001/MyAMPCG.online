@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { MessageSquare, Ticket as TicketIcon, X, Volume2, VolumeX, ArrowRight, Sparkles, Clock, AlertTriangle } from 'lucide-react';
-import { isSoundEnabled, setSoundEnabled } from '../utils/soundNotifications';
+import { isSoundEnabled, setSoundEnabled, SOUND_SETTINGS_EVENT } from '../utils/soundNotifications';
 
 export interface HelpdeskNotificationItem {
   id: string;
@@ -31,6 +31,12 @@ export default function NotificationBox({
 }: NotificationBoxProps) {
   const [soundActive, setSoundActive] = useState<boolean>(isSoundEnabled());
 
+  useEffect(() => {
+    const syncSound = () => setSoundActive(isSoundEnabled());
+    window.addEventListener(SOUND_SETTINGS_EVENT, syncSound);
+    return () => window.removeEventListener(SOUND_SETTINGS_EVENT, syncSound);
+  }, []);
+
   const handleToggleSound = (e: React.MouseEvent) => {
     e.stopPropagation();
     const next = !soundActive;
@@ -39,13 +45,13 @@ export default function NotificationBox({
   };
 
   const positionClasses = {
-    'bottom-right': 'bottom-20 right-6 sm:bottom-24 sm:right-6',
-    'top-right': 'top-20 right-6 sm:top-24 sm:right-8',
-    'bottom-left': 'bottom-6 left-6',
+    'bottom-right': 'bottom-20 right-4 sm:bottom-24 sm:right-6',
+    'top-right': 'top-20 right-4 sm:top-20 sm:right-6',
+    'bottom-left': 'bottom-6 left-4 sm:left-6',
   }[position];
 
   return (
-    <div className={`fixed z-50 pointer-events-none flex flex-col gap-3 max-w-sm w-full px-4 sm:px-0 ${positionClasses}`}>
+    <div className={`fixed z-[95] pointer-events-none flex flex-col gap-3 max-w-sm w-full px-4 sm:px-0 ${positionClasses}`}>
       <AnimatePresence>
         {notifications.map((item) => (
           <NotificationCard
@@ -75,7 +81,11 @@ function NotificationCard({
 }) {
   const [isPaused, setIsPaused] = useState(false);
   const [progress, setProgress] = useState(100);
-  const totalDuration = item.duration || 7000;
+  const defaultDuration =
+    item.type === 'urgent' || item.priority === 'urgent' || item.priority === 'high' || item.type === 'ticket' || item.type === 'email'
+      ? 12000
+      : 8000;
+  const totalDuration = item.duration || defaultDuration;
 
   useEffect(() => {
     if (progress <= 0) {
@@ -139,10 +149,16 @@ function NotificationCard({
               Email Inbound
             </span>
           )}
+          {item.type === 'urgent' && (
+            <span className="flex items-center gap-1.5 text-rose-400 font-jetbrains font-semibold uppercase tracking-wider text-[10px]">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              Urgent Alert
+            </span>
+          )}
           {isUrgent && (
             <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold text-[9px] uppercase tracking-wider border border-rose-500/30 flex items-center gap-1">
               <AlertTriangle className="w-2.5 h-2.5" />
-              High Priority
+              {item.priority === 'urgent' ? 'Urgent' : 'High Priority'}
             </span>
           )}
         </div>

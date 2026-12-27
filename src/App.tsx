@@ -12,6 +12,9 @@ import WidgetEmbed from './views/WidgetEmbed';
 import ManagedPlans from './views/ManagedPlans';
 import AgentMessengerPage from './views/AgentMessengerPage';
 import TosSignPage from './views/TosSignPage';
+import ScopedHelpdeskPage from './views/ScopedHelpdeskPage';
+import TicketAccessPage from './views/TicketAccessPage';
+import VisitorRegistrationPage from './views/VisitorRegistrationPage';
 import OfflineIndicator from './components/OfflineIndicator';
 
 export default function App() {
@@ -21,10 +24,14 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<ClientDemo />} />
+          <Route path="/p/:token" element={<ScopedHelpdeskPage />} />
+          <Route path="/ticket/:token" element={<TicketAccessPage />} />
           <Route path="/plans" element={<ManagedPlans />} />
           <Route path="/widget-embed" element={<WidgetEmbed />} />
           <Route path="/tos" element={<TosSignPage />} />
           <Route path="/tos/:token" element={<TosSignPage />} />
+          <Route path="/register" element={<VisitorRegistrationPage />} />
+          <Route path="/register/:token" element={<VisitorRegistrationPage />} />
           <Route path="/admin/login" element={<AdminLogin />} />
           <Route path="/admin/dashboard" element={<AdminDashboard />} />
           <Route path="/messenger" element={<AgentMessengerPage />} />

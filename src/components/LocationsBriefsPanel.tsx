@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useHelpdesk } from '../context/HelpdeskContext';
-import { LocationConfig, LocationCustomResponse } from '../types';
+import { LocationConfig, LocationCustomResponse, PortalLandingLink } from '../types';
 import { formatSubjectWithOrganization, OFFICIAL_SUPPORT_EMAIL } from '../utils/correspondence';
 
 export default function LocationsBriefsPanel() {
@@ -36,6 +36,7 @@ export default function LocationsBriefsPanel() {
     tickets,
     showTicketMgmtInstructions,
     setShowTicketMgmtInstructions,
+    authToken,
   } = useHelpdesk();
 
   const [subTab, setSubTab] = useState<'locations' | 'briefs'>('locations');
@@ -43,6 +44,69 @@ export default function LocationsBriefsPanel() {
   const [showLocForm, setShowLocForm] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [portalLinks, setPortalLinks] = useState<PortalLandingLink[]>([]);
+
+  useEffect(() => {
+    if (!authToken || locations.length === 0) return;
+    fetch('/api/portal-links/ensure', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({
+        entities: locations.map(l => ({
+          kind: 'organization',
+          entityId: l.id,
+          name: l.name,
+          code: l.code,
+          defaultDepartment: l.defaultDepartment,
+          logoUrl: l.logoUrl,
+          landingWelcomeTitle: l.landingWelcomeTitle,
+          landingIntro: l.landingIntro,
+          landingInstructions: l.landingInstructions,
+        })),
+      }),
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data?.success && Array.isArray(data.links)) {
+          setPortalLinks(data.links);
+        }
+      })
+      .catch(() => {});
+  }, [authToken, locations]);
+
+  const handleRotateOrgLink = async (loc: LocationConfig) => {
+    if (!authToken) return;
+    try {
+      const res = await fetch('/api/portal-links/regenerate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          kind: 'organization',
+          entityId: loc.id,
+          name: loc.name,
+          code: loc.code,
+          defaultDepartment: loc.defaultDepartment,
+          logoUrl: loc.logoUrl,
+          landingWelcomeTitle: loc.landingWelcomeTitle,
+          landingIntro: loc.landingIntro,
+          landingInstructions: loc.landingInstructions,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.links)) {
+        setPortalLinks(data.links);
+        showNotice(`Generated new private landing link for "${loc.name}".`);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const emptyLocForm: Omit<LocationConfig, 'id'> = {
     code: '',
@@ -472,7 +536,10 @@ export default function LocationsBriefsPanel() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {locations.map(loc => {
-                const locUrl = `${originBase}/?location=${encodeURIComponent(loc.code)}`;
+                const portalRec = portalLinks.find(l => l.kind === 'organization' && l.entityId === loc.id);
+                const locUrl = portalRec
+                  ? `${originBase}/p/${portalRec.token}`
+                  : `${originBase}/?location=${encodeURIComponent(loc.code)}`;
                 const locTicketCount = tickets.filter(
                   t => t.locationId === loc.id || (t.organization || '').toLowerCase() === loc.name.toLowerCase()
                 ).length;
@@ -520,16 +587,41 @@ export default function LocationsBriefsPanel() {
                         <div><strong>Custom Responses:</strong> {(loc.customResponses || []).length} template(s)</div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
-                        <span className="text-[10px] font-mono text-slate-600 truncate flex-1">{locUrl}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(loc.id, locUrl)}
-                          className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900 flex items-center gap-1 cursor-pointer shrink-0"
-                        >
-                          {copiedId === loc.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                          {copiedId === loc.id ? 'Copied' : 'Copy Link'}
-                        </button>
+                      <div className="space-y-1 bg-blue-50/70 border border-blue-200 rounded-lg p-2">
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-blue-900">
+                          <span>Private Unique Landing Page (Admin Only)</span>
+                          <div className="flex items-center gap-1.5 normal-case">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(loc.id, locUrl)}
+                              className="text-[10px] font-bold text-blue-800 hover:text-blue-950 flex items-center gap-0.5 cursor-pointer shrink-0 bg-white border border-blue-200 px-1.5 py-0.5 rounded"
+                            >
+                              {copiedId === loc.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                              <span>{copiedId === loc.id ? 'Copied' : 'Copy'}</span>
+                            </button>
+                            <a
+                              href={locUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-bold text-blue-800 hover:text-blue-950 bg-white border border-blue-200 px-1.5 py-0.5 rounded"
+                            >
+                              Open
+                            </a>
+                            {portalRec && (
+                              <button
+                                type="button"
+                                onClick={() => handleRotateOrgLink(loc)}
+                                className="text-[10px] font-bold text-slate-700 hover:text-slate-950 bg-white border border-slate-200 px-1.5 py-0.5 rounded cursor-pointer"
+                                title="Rotate private link (invalidates previous link)"
+                              >
+                                Rotate
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-700 truncate bg-white px-2 py-1 rounded border border-blue-100">
+                          {locUrl}
+                        </div>
                       </div>
                     </div>
 

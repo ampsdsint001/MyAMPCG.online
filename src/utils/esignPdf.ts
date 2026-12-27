@@ -50,6 +50,7 @@ export interface GeneratedSignedPdfResult {
   pdfBlobUrl: string;
   fileName: string;
   details: SessionSignatureDetails;
+  signaturePngDataUrl?: string;
 }
 
 function bytesToHex(bytes: ArrayBuffer): string {

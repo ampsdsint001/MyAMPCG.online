@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Inbox,
   MailOpen,
@@ -7,14 +7,22 @@ import {
   Shield,
   CheckCircle2,
   Folder,
+  Building2,
   AlertTriangle,
   Sparkles,
   Eye,
   EyeOff,
   CheckCheck,
   HelpCircle,
+  Link2,
+  Check,
+  ExternalLink,
+  Search,
+  Plus,
+  Pencil,
+  X,
 } from 'lucide-react';
-import { DepartmentConfig } from '../types';
+import { DepartmentConfig, LocationConfig, PortalLandingLink } from '../types';
 
 export type MailboxCategoryKey =
   | 'all'
@@ -24,7 +32,8 @@ export type MailboxCategoryKey =
   | 'sort_inquiries'
   | 'notary'
   | 'resolved'
-  | `dept:${string}`;
+  | `dept:${string}`
+  | `org:${string}`;
 
 export interface CategoryCounts {
   total: number;
@@ -35,6 +44,8 @@ interface HelpdeskMailboxSidebarProps {
   selectedCategory: MailboxCategoryKey;
   onSelectCategory: (cat: MailboxCategoryKey) => void;
   departments: DepartmentConfig[];
+  locations: LocationConfig[];
+  portalLinks: PortalLandingLink[];
   countsByCategory: Record<string, CategoryCounts>;
   unrecognizedDeptCount: CategoryCounts;
   hipaaMasked: boolean;
@@ -43,12 +54,16 @@ interface HelpdeskMailboxSidebarProps {
   onMarkCategoryRead: () => void;
   lastSortSummary?: string | null;
   openInquiryCount: number;
+  onNewOrganization?: () => void;
+  onEditOrganization?: (loc: LocationConfig) => void;
 }
 
 export function HelpdeskMailboxSidebar({
   selectedCategory,
   onSelectCategory,
   departments,
+  locations,
+  portalLinks,
   countsByCategory,
   unrecognizedDeptCount,
   hipaaMasked,
@@ -57,16 +72,47 @@ export function HelpdeskMailboxSidebar({
   onMarkCategoryRead,
   lastSortSummary,
   openInquiryCount,
+  onNewOrganization,
+  onEditOrganization,
 }: HelpdeskMailboxSidebarProps) {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [orgSearch, setOrgSearch] = useState('');
+
+  const filteredLocations = locations.filter((loc) => {
+    const q = orgSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      loc.name.toLowerCase().includes(q) ||
+      (loc.code || '').toLowerCase().includes(q) ||
+      (loc.sourceDomain || '').toLowerCase().includes(q)
+    );
+  });
+
   const getCounts = (key: string): CategoryCounts =>
     countsByCategory[key] || { total: 0, unread: 0 };
+
+  const getUniqueUrl = (kind: 'department' | 'organization', entityId: string): string | null => {
+    const match = portalLinks.find((l) => l.kind === kind && l.entityId === entityId);
+    if (!match) return null;
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return `${origin}/p/${match.token}`;
+  };
+
+  const handleCopyUniqueLink = (
+    e: React.MouseEvent,
+    key: string,
+    url: string
+  ) => {
+    e.stopPropagation();
+    navigator.clipboard?.writeText(url).catch(() => {});
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1600);
+  };
 
   const primaryItems: Array<{
     key: MailboxCategoryKey;
     label: string;
     icon: React.ReactNode;
-    accent?: string;
-    forceNewAlert?: boolean;
     customBadgeCount?: number;
   }> = [
     {
@@ -78,33 +124,27 @@ export function HelpdeskMailboxSidebar({
       key: 'unread',
       label: 'New / Unread',
       icon: <MailOpen className="w-3.5 h-3.5" />,
-      accent: 'emerald',
     },
     {
       key: 'live_chat',
       label: 'Live Chats',
       icon: <MessageSquare className="w-3.5 h-3.5" />,
-      accent: 'sky',
     },
     {
       key: 'offline',
       label: 'Offline Tickets',
       icon: <TicketIcon className="w-3.5 h-3.5" />,
-      accent: 'slate',
     },
     {
       key: 'sort_inquiries',
       label: 'Sort Inquiries',
       icon: <AlertTriangle className="w-3.5 h-3.5" />,
-      accent: 'amber',
-      forceNewAlert: openInquiryCount > 0,
       customBadgeCount: openInquiryCount,
     },
     {
       key: 'notary',
       label: 'Notary Escalation',
       icon: <Shield className="w-3.5 h-3.5" />,
-      accent: 'violet',
     },
     {
       key: 'resolved',
@@ -129,10 +169,53 @@ export function HelpdeskMailboxSidebar({
     );
   };
 
+  const renderPrivateLinkActions = (
+    kind: 'department' | 'organization',
+    entityId: string,
+    isSelected: boolean
+  ) => {
+    const url = getUniqueUrl(kind, entityId);
+    if (!url) return null;
+    const copyId = `${kind}:${entityId}`;
+    const isCopied = copiedKey === copyId;
+    return (
+      <span className="flex items-center gap-0.5 shrink-0">
+        <button
+          type="button"
+          onClick={(e) => handleCopyUniqueLink(e, copyId, url)}
+          className={`p-1 rounded transition-colors cursor-pointer ${
+            isSelected
+              ? 'text-slate-300 hover:text-white hover:bg-white/15'
+              : 'text-slate-400 hover:text-blue-700 hover:bg-blue-50'
+          }`}
+          title="Copy private unique landing page link (Admin only)"
+          aria-label="Copy private unique landing page link"
+        >
+          {isCopied ? <Check className="w-3 h-3 text-emerald-500" /> : <Link2 className="w-3 h-3" />}
+        </button>
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className={`p-1 rounded transition-colors ${
+            isSelected
+              ? 'text-slate-300 hover:text-white hover:bg-white/15'
+              : 'text-slate-400 hover:text-blue-700 hover:bg-blue-50'
+          }`}
+          title="Open unique landing page"
+          aria-label="Open unique landing page"
+        >
+          <ExternalLink className="w-3 h-3" />
+        </a>
+      </span>
+    );
+  };
+
   return (
     <aside
       aria-label="Helpdesk Mailboxes"
-      className="w-full md:w-[235px] shrink-0 bg-slate-50/90 border-b md:border-b-0 md:border-r border-slate-200 flex flex-col min-h-0"
+      className="w-full md:w-[250px] shrink-0 bg-slate-50/90 border-b md:border-b-0 md:border-r border-slate-200 flex flex-col min-h-0"
     >
       {/* HIPAA Privacy Shield Header */}
       <div className="p-3 border-b border-slate-200 bg-white space-y-2">
@@ -177,7 +260,7 @@ export function HelpdeskMailboxSidebar({
         )}
       </div>
 
-      {/* Scrollable Category & Department List */}
+      {/* Scrollable Category, Department & Organization List */}
       <div className="flex-1 overflow-y-auto p-2 space-y-4">
         {/* Core Mailboxes */}
         <div>
@@ -264,7 +347,133 @@ export function HelpdeskMailboxSidebar({
           </nav>
         </div>
 
-        {/* Department Categories */}
+        {/* Organizations (Locations) with search, + New button, logos, and private unique landing page links */}
+        <div>
+          <div className="flex items-center justify-between px-2 mb-1.5 gap-1">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+              Organizations ({locations.length})
+            </span>
+            {onNewOrganization && (
+              <button
+                type="button"
+                onClick={onNewOrganization}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold cursor-pointer transition-colors"
+                title="Add a new organization"
+              >
+                <Plus className="w-3 h-3" />
+                <span>New</span>
+              </button>
+            )}
+          </div>
+
+          {locations.length > 0 && (
+            <div className="relative px-1 mb-1.5">
+              <Search className="w-3 h-3 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={orgSearch}
+                onChange={(e) => setOrgSearch(e.target.value)}
+                placeholder="Search organizations..."
+                aria-label="Search organizations"
+                className="w-full pl-7 pr-6 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              {orgSearch && (
+                <button
+                  type="button"
+                  onClick={() => setOrgSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="Clear organization search"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {locations.length === 0 ? (
+            <p className="px-2.5 py-1.5 text-[11px] text-slate-400 italic">
+              Click <span className="font-bold text-slate-600">+ New</span> to add an organization with its own logo and unique landing page.
+            </p>
+          ) : filteredLocations.length === 0 ? (
+            <p className="px-2.5 py-1.5 text-[11px] text-slate-400 italic">
+              No organizations match &ldquo;{orgSearch}&rdquo;.
+            </p>
+          ) : (
+            <nav className="space-y-0.5">
+              {filteredLocations.map((loc) => {
+                const key: MailboxCategoryKey = `org:${loc.id}`;
+                const counts = getCounts(key);
+                const isSelected = selectedCategory === key;
+                return (
+                  <div
+                    key={loc.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectCategory(key)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectCategory(key);
+                      }
+                    }}
+                    className={`w-full flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left ${
+                      isSelected
+                        ? 'bg-slate-900 text-white font-bold shadow-xs'
+                        : 'text-slate-700 hover:bg-slate-200/70'
+                    }`}
+                    title={loc.name}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {loc.logoUrl ? (
+                        <img
+                          src={loc.logoUrl}
+                          alt={loc.name}
+                          className="w-4 h-4 rounded object-contain bg-white border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <Building2
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isSelected ? 'text-sky-300' : 'text-slate-400'
+                          }`}
+                        />
+                      )}
+                      <span className="truncate">{loc.name}</span>
+                    </span>
+                    <span className="flex items-center gap-0.5 shrink-0">
+                      {renderNewAlert(counts.unread)}
+                      {counts.unread === 0 && counts.total > 0 && (
+                        <span className={`text-[10px] font-bold mr-0.5 ${isSelected ? 'text-slate-300' : 'text-slate-400'}`}>
+                          {counts.total}
+                        </span>
+                      )}
+                      {onEditOrganization && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditOrganization(loc);
+                          }}
+                          className={`p-1 rounded transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'text-slate-300 hover:text-white hover:bg-white/15'
+                              : 'text-slate-400 hover:text-slate-800 hover:bg-slate-200'
+                          }`}
+                          title={`Edit ${loc.name}`}
+                          aria-label={`Edit ${loc.name}`}
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
+                      {renderPrivateLinkActions('organization', loc.id, isSelected)}
+                    </span>
+                  </div>
+                );
+              })}
+            </nav>
+          )}
+        </div>
+
+        {/* Departments with private unique landing page links */}
         <div>
           <div className="flex items-center justify-between px-2 mb-1">
             <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
@@ -280,18 +489,25 @@ export function HelpdeskMailboxSidebar({
               const counts = getCounts(key);
               const isSelected = selectedCategory === key;
               return (
-                <button
+                <div
                   key={dept.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectCategory(key)}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left ${
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectCategory(key);
+                    }
+                  }}
+                  className={`w-full flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left ${
                     isSelected
                       ? 'bg-slate-900 text-white font-bold shadow-xs'
                       : 'text-slate-700 hover:bg-slate-200/70'
                   }`}
                   title={dept.description || dept.name}
                 >
-                  <span className="flex items-center gap-2 min-w-0">
+                  <span className="flex items-center gap-1.5 min-w-0">
                     <Folder
                       className={`w-3.5 h-3.5 shrink-0 ${
                         isSelected ? 'text-amber-300' : 'text-slate-400'
@@ -305,23 +521,24 @@ export function HelpdeskMailboxSidebar({
                         <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-emerald-400 text-slate-950 leading-none">
                           New {counts.unread}
                         </span>
-                      ) : (
+                      ) : counts.total > 0 ? (
                         <span className="text-[10px] font-bold text-slate-300">
                           {counts.total}
                         </span>
-                      )
+                      ) : null
                     ) : (
                       <>
                         {renderNewAlert(counts.unread)}
-                        {counts.unread === 0 && (
+                        {counts.unread === 0 && counts.total > 0 && (
                           <span className="text-[10px] font-bold text-slate-400">
                             {counts.total}
                           </span>
                         )}
                       </>
                     )}
+                    {renderPrivateLinkActions('department', dept.id, isSelected)}
                   </span>
-                </button>
+                </div>
               );
             })}
 
@@ -371,7 +588,7 @@ export function HelpdeskMailboxSidebar({
 
       {/* Subtle compliance footer */}
       <div className="px-3 py-2 border-t border-slate-200 bg-white text-[10px] text-slate-500 leading-snug">
-        Apples-to-apples sorting keeps submissions aligned with the right department.
+        Unique <Link2 className="inline w-3 h-3 text-slate-400" /> links are private to Management and route straight to each mailbox.
       </div>
     </aside>
   );

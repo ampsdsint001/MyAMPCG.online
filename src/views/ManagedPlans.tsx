@@ -215,6 +215,9 @@ export default function ManagedPlans() {
               />
             )}
             <span>{branding.brandName}</span>
+            <span className="hidden sm:inline text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+              Sales &amp; Plans
+            </span>
           </Link>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
@@ -222,17 +225,23 @@ export default function ManagedPlans() {
               Overview
             </a>
             <a href="#showcase" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              Sales & Support
+              Resources &amp; Media
             </a>
             <a href="#packages" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              Packages
+              Pricing Plans
             </a>
             <a href="#compare" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              Compare
+              Compare Services
             </a>
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
+            <Link
+              to="/"
+              className="hidden sm:inline-flex text-xs font-semibold text-slate-600 hover:text-slate-950 whitespace-nowrap shrink-0"
+            >
+              &larr; Support Helpdesk
+            </Link>
             <Link
               to={branding.primaryCtaUrl || '/'}
               style={{ backgroundColor: accent }}

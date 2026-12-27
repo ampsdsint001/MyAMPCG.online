@@ -99,7 +99,7 @@ export const SITE_AND_TECH_AGREEMENTS: AgreementSection[] = [
       {
         number: '3.1',
         heading: 'Binding Electronic Execution',
-        body: 'By drawing or typing a signature below and confirming both agreements, the Signer consents to conduct this transaction electronically and agrees that the resulting signed PDF constitutes a valid, binding acceptance of both the Site Access & Portal Use Agreement and the Technical Integration & Security Agreement.',
+        body: 'By drawing a handwritten signature below and confirming both agreements, the Signer consents to conduct this transaction electronically and agrees that the resulting signed PDF constitutes a valid, binding acceptance of both the Site Access & Portal Use Agreement and the Technical Integration & Security Agreement.',
       },
       {
         number: '3.2',

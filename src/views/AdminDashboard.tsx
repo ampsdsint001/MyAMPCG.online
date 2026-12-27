@@ -2,7 +2,8 @@ import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useHelpdesk } from '../context/HelpdeskContext';
 import { LogOut, Code, Circle, Clock, Ticket as TicketIcon, Link, MessageSquare, Send, Settings, HelpCircle, Mail, Plus, Trash2, CheckCircle2, Paperclip, Server, Shield, Sliders, RefreshCw, Check, Search, ArrowLeftRight, CornerUpLeft, Building2, GitBranch, Share2, Users, UserCheck, Forward, ExternalLink, Edit3, AlertTriangle, Layers, Award, Sparkles, Volume2, VolumeX, Bell, BellOff, Palette, FileText, Folder, FolderArchive, Lock, Unlock, KeyRound, Eye, EyeOff, UserPlus, X, ArrowLeft, MoreVertical, Printer, Download, Filter, Upload, FileCheck, Copy, BarChart3, Calendar, Database, PhoneCall, PhoneOff, MapPin, CreditCard, FileSignature, Camera, HardDriveDownload, Monitor, Smartphone } from 'lucide-react';
-import { Ticket, ChatMessage, DepartmentConfig, AgentUser, CabinetDocument, EmailLog, MysqlStatusResponse } from '../types';
+import { Ticket, ChatMessage, DepartmentConfig, AgentUser, CabinetDocument, EmailLog, MysqlStatusResponse, PortalLandingLink, LocationConfig } from '../types';
+import { AMP_ATTACHED_LOGO_URL } from '../utils/brandingAssets';
 import OfficialSignature from '../components/OfficialSignature';
 import { formatTicketReplyEmail, getPlainTextSignature, helpdeskLogo, createVerificationId, AMP_NOTARY_NOW_URL, buildAmpNotaryNowUrl } from '../utils/correspondence';
 import NotificationBox, { HelpdeskNotificationItem } from '../components/NotificationBox';
@@ -27,6 +28,11 @@ import FloatingAgentMessenger from '../components/FloatingAgentMessenger';
 import HIPAADisclaimer, { HIPAA_DISCLAIMER_VERSION } from '../components/HIPAADisclaimer';
 import ESignDocumentModal, { ESignSourceDocument } from '../components/ESignDocumentModal';
 import { TosInviteModal } from '../components/TosInviteModal';
+import { VisitorRegistrationModal } from '../components/VisitorRegistrationModal';
+import { SendExternalLinkModal } from '../components/SendExternalLinkModal';
+import { OrganizationDashboardBanner } from '../components/OrganizationDashboardBanner';
+import { FloatingOrgGuideWindow, FloatingCustomerDetailsWindow } from '../components/OrgWorkspaceWindows';
+import { OrganizationEditorModal } from '../components/OrganizationEditorModal';
 import { resizeImageToDataUrl } from '../utils/esignPdf';
 import { 
   playNewMessageChime, 
@@ -35,18 +41,25 @@ import {
   playIncomingAcceptRing,
   setContinualRingReason,
   unlockAudioContext,
-  sendBrowserNotification, 
+  sendBrowserNotification,
+  sendBrowserNotificationDetailed,
+  setTabTitleAlert,
+  clearTabTitleAlert,
   isSoundEnabled, 
   setSoundEnabled, 
   getSoundVolume, 
   setSoundVolume, 
-  requestNotificationPermission 
+  requestNotificationPermission,
+  getAudioUnlockState,
+  SOUND_SETTINGS_EVENT,
 } from '../utils/soundNotifications';
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
   const { 
-    tickets, 
+    tickets,
+    initialTicketsLoaded,
+    initialEmailLogsLoaded,
     isAgentOnline, 
     setIsAgentOnline, 
     updateTicketStatus, 
@@ -88,6 +101,7 @@ export default function AdminDashboard() {
     addCabinetDoc,
     removeCabinetDoc,
     updateCabinetDoc,
+    refreshCabinetDocs,
     authToken,
     authUser,
     authReady,
@@ -105,6 +119,8 @@ export default function AdminDashboard() {
     sendChatInvite,
     checkIdleLiveChats,
     locations,
+    addLocation,
+    updateLocation,
     getLocationForTicket,
     managedPortal,
     showTicketMgmtInstructions,
@@ -163,7 +179,7 @@ export default function AdminDashboard() {
   const autoInquiryCheckedRef = useRef<Set<string>>(new Set());
   const [showNotaryPortalModal, setShowNotaryPortalModal] = useState(false);
   const [isClientView, setIsClientView] = useState(false);
-  const [clientViewRoute, setClientViewRoute] = useState<'/' | '/widget-embed' | '/plans'>('/');
+  const [clientViewRoute, setClientViewRoute] = useState<'/' | '/widget-embed' | '/plans' | '/tos'>('/');
   const [clientViewDevice, setClientViewDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [clientViewRefreshKey, setClientViewRefreshKey] = useState(0);
 
@@ -337,10 +353,49 @@ export default function AdminDashboard() {
   const [dashboardNotifications, setDashboardNotifications] = useState<HelpdeskNotificationItem[]>([]);
   const [soundActive, setSoundActiveState] = useState<boolean>(() => isSoundEnabled());
   const [soundVolume, setSoundVolumeState] = useState<number>(() => getSoundVolume());
+  const [audioUnlockState, setAudioUnlockState] = useState<'ready' | 'locked' | 'unsupported'>(() => getAudioUnlockState());
   const [showSoundControls, setShowSoundControls] = useState<boolean>(false);
   const [browserNotifStatus, setBrowserNotifStatus] = useState<NotificationPermission>(() => 
-    'Notification' in window ? Notification.permission : 'denied'
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'denied'
   );
+  const [notifTestResult, setNotifTestResult] = useState<string | null>(null);
+  const unreadTabAlertCountRef = useRef<number>(0);
+
+  // Install user-gesture audio unlock listeners & sync browser notification permission / tab title
+  useEffect(() => {
+    unlockAudioContext();
+    setAudioUnlockState(getAudioUnlockState());
+    const syncSoundSettings = () => {
+      setSoundActiveState(isSoundEnabled());
+      setSoundVolumeState(getSoundVolume());
+      setAudioUnlockState(getAudioUnlockState());
+    };
+    const syncPermissionAndTitle = () => {
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setBrowserNotifStatus(Notification.permission);
+      }
+      if (!document.hidden && document.hasFocus()) {
+        unreadTabAlertCountRef.current = 0;
+        clearTabTitleAlert();
+      }
+    };
+    window.addEventListener(SOUND_SETTINGS_EVENT, syncSoundSettings);
+    window.addEventListener('focus', syncPermissionAndTitle);
+    document.addEventListener('visibilitychange', syncPermissionAndTitle);
+    return () => {
+      window.removeEventListener(SOUND_SETTINGS_EVENT, syncSoundSettings);
+      window.removeEventListener('focus', syncPermissionAndTitle);
+      document.removeEventListener('visibilitychange', syncPermissionAndTitle);
+      clearTabTitleAlert();
+    };
+  }, []);
+
+  const bumpTabAlert = (label: string) => {
+    if (typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) {
+      unreadTabAlertCountRef.current += 1;
+      setTabTitleAlert(unreadTabAlertCountRef.current, label);
+    }
+  };
 
   const pushNotification = (item: HelpdeskNotificationItem) => {
     setDashboardNotifications(prev => [item, ...prev.filter(n => n.id !== item.id).slice(0, 3)]);
@@ -355,6 +410,7 @@ export default function AdminDashboard() {
     setSoundActiveState(next);
     setSoundEnabled(next);
     if (next) {
+      unlockAudioContext();
       playNewMessageChime(soundVolume);
     }
   };
@@ -365,13 +421,54 @@ export default function AdminDashboard() {
   };
 
   const handleRequestBrowserNotifs = async () => {
+    setNotifTestResult(null);
     const perm = await requestNotificationPermission();
     setBrowserNotifStatus(perm);
     if (perm === 'granted') {
-      sendBrowserNotification('AMP Helpdesk Notifications Active', {
-        body: 'You will receive real-time alerts for incoming tickets and client messages.'
+      const result = sendBrowserNotificationDetailed('AMP Helpdesk Notifications Active', {
+        body: 'You will receive real-time alerts for incoming tickets, emails, and client messages.'
       });
+      setNotifTestResult(
+        result === 'shown'
+          ? 'Desktop alerts enabled and test sent.'
+          : 'Permission granted, but this browser frame blocks OS popups. In-app alerts & chimes will still fire.'
+      );
+    } else if (perm === 'denied') {
+      setNotifTestResult('Popups are blocked in browser site settings. Allow notifications for this site to enable OS popups.');
+    } else {
+      setNotifTestResult('Permission prompt dismissed. Click Enable Popups again to allow.');
     }
+  };
+
+  const handleTestNotification = () => {
+    unlockAudioContext();
+    if (soundActive) {
+      playNewTicketChime(soundVolume);
+    }
+    pushNotification({
+      id: `test-${Date.now()}`,
+      type: 'ticket',
+      title: 'Test Alert: Notifications Active',
+      sender: 'AMP Helpdesk',
+      message: soundActive
+        ? 'In-app toast and audio chime triggered successfully.'
+        : 'In-app toast shown (sound chimes are currently muted).',
+      duration: 6000,
+    });
+    const desktopResult = sendBrowserNotificationDetailed('AMP Helpdesk Test Alert', {
+      body: 'If you see this popup, desktop notifications are working.',
+    });
+    const desktopLabel =
+      desktopResult === 'shown'
+        ? 'Desktop popup sent.'
+        : desktopResult === 'denied'
+        ? 'Desktop popups blocked by browser settings.'
+        : desktopResult === 'default'
+        ? 'Desktop popup permission not yet granted.'
+        : desktopResult === 'blocked'
+        ? 'Desktop popup blocked by browser/frame.'
+        : 'Desktop popups unsupported in this browser.';
+    setNotifTestResult(`Toast${soundActive ? ' + chime' : ''} fired • ${desktopLabel}`);
   };
   
   // Priority, Department and Status filters
@@ -481,6 +578,22 @@ export default function AdminDashboard() {
   const [isESignOpen, setIsESignOpen] = useState(false);
   const [isTosInviteOpen, setIsTosInviteOpen] = useState(false);
   const [tosInviteTicket, setTosInviteTicket] = useState<Ticket | null>(null);
+  const [isVisitorRegOpen, setIsVisitorRegOpen] = useState(false);
+  const [visitorRegTicket, setVisitorRegTicket] = useState<Ticket | null>(null);
+  const [isSendLinkModalOpen, setIsSendLinkModalOpen] = useState(false);
+  const [sendLinkTargetTicket, setSendLinkTargetTicket] = useState<Ticket | null>(null);
+  const [sendLinkPreset, setSendLinkPreset] = useState<{ title: string; url: string; note?: string } | null>(null);
+  const [cabinetRefreshing, setCabinetRefreshing] = useState(false);
+  const [portalLinks, setPortalLinks] = useState<PortalLandingLink[]>([]);
+  const [copiedPortalLinkKey, setCopiedPortalLinkKey] = useState<string | null>(null);
+  const [showOrgGuideWindow, setShowOrgGuideWindow] = useState(false);
+  const [showCustomerWindow, setShowCustomerWindow] = useState(false);
+  const [isOrgEditorOpen, setIsOrgEditorOpen] = useState(false);
+  const [editingOrg, setEditingOrg] = useState<LocationConfig | null>(null);
+  const [orgGuideZ, setOrgGuideZ] = useState(62);
+  const [customerWinZ, setCustomerWinZ] = useState(63);
+  const bringOrgGuideFront = () => { setOrgGuideZ(64); setCustomerWinZ(62); };
+  const bringCustomerWinFront = () => { setCustomerWinZ(64); setOrgGuideZ(62); };
 
   // Mandatory Agent Review & Disposition states for ticket completion / notarization transfer
   const [resolveAgentReviewed, setResolveAgentReviewed] = useState(false);
@@ -500,6 +613,118 @@ export default function AdminDashboard() {
   const [newDocNotes, setNewDocNotes] = useState('');
   const [newDocFile, setNewDocFile] = useState<{ name: string; url: string; type: string; sizeBytes: number } | null>(null);
   const docFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Pull newly executed signed PDFs returned server-side when viewing File Cabinet
+  useEffect(() => {
+    if (activeTab === 'cabinet') {
+      refreshCabinetDocs();
+    }
+  }, [activeTab]);
+
+  // Ensure every department & organization has a unique private landing page link (Admin only)
+  useEffect(() => {
+    if (!authToken) return;
+    const entities = [
+      ...departments.map(d => ({
+        kind: 'department' as const,
+        entityId: d.id,
+        name: d.name,
+        code: d.code,
+      })),
+      ...locations.map(l => ({
+        kind: 'organization' as const,
+        entityId: l.id,
+        name: l.name,
+        code: l.code,
+        defaultDepartment: l.defaultDepartment,
+        logoUrl: l.logoUrl,
+        landingWelcomeTitle: l.landingWelcomeTitle,
+        landingIntro: l.landingIntro,
+        landingInstructions: l.landingInstructions,
+      })),
+    ];
+    fetch('/api/portal-links/ensure', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ entities }),
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data?.success && Array.isArray(data.links)) {
+          setPortalLinks(data.links);
+        }
+      })
+      .catch(() => {});
+  }, [authToken, departments, locations]);
+
+  const handleRegeneratePortalLink = async (
+    kind: 'department' | 'organization',
+    entityId: string,
+    name: string,
+    code?: string,
+    defaultDepartment?: string,
+    logoUrl?: string,
+    landingMeta?: {
+      landingWelcomeTitle?: string;
+      landingIntro?: string;
+      landingInstructions?: string;
+    }
+  ) => {
+    if (!authToken) return;
+    try {
+      const res = await fetch('/api/portal-links/regenerate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          kind,
+          entityId,
+          name,
+          code,
+          defaultDepartment,
+          logoUrl,
+          ...(landingMeta || {}),
+        }),
+      });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.links)) {
+        setPortalLinks(data.links);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleInvitationDropdownSelect = (value: string, ticket?: Ticket | null) => {
+    if (!value) return;
+    if (value === 'tos') {
+      setTosInviteTicket(ticket || null);
+      setIsTosInviteOpen(true);
+    } else if (value === 'visitor_registration') {
+      setVisitorRegTicket(ticket || null);
+      setIsVisitorRegOpen(true);
+    } else if (value === 'notary') {
+      setSendLinkTargetTicket(ticket || null);
+      setSendLinkPreset({
+        title: 'Notarization Upload (www.ampnotarynow.website)',
+        url: AMP_NOTARY_NOW_URL,
+        note: 'Please upload the document you need notarized directly at www.ampnotarynow.website. Clients are responsible for uploading documents directly on that site.',
+      });
+      setIsSendLinkModalOpen(true);
+    } else if (value === 'external') {
+      setSendLinkTargetTicket(ticket || null);
+      setSendLinkPreset(null);
+      setIsSendLinkModalOpen(true);
+    } else if (value === 'chat' && ticket) {
+      setInviteTargetTicket(ticket);
+      setIsInviteModalOpen(true);
+    }
+  };
 
   // Correspondence Desk Ticket Creation & Resolution states
   const [isCreateTicketModalOpen, setIsCreateTicketModalOpen] = useState(false);
@@ -1229,6 +1454,8 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
     ) || null;
   }, [tickets]);
 
+  const pendingIncomingChatId = pendingUnacceptedLiveChat?.id || null;
+
   useEffect(() => {
     if (pendingUnacceptedLiveChat) {
       setIncomingChat(pendingUnacceptedLiveChat);
@@ -1237,14 +1464,14 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
     }
   }, [pendingUnacceptedLiveChat]);
 
-  // Continual Ringing Alert Loop: sounds continually until accepted or converted to an offline ticket
+  // Continual Ringing Alert Loop: keyed by primitive chat ID so polling refreshes NEVER interrupt active ringing
   useEffect(() => {
-    unlockAudioContext();
-    setContinualRingReason('admin-incoming-chat', Boolean(incomingChat) && soundActive, soundVolume);
+    const activeId = pendingIncomingChatId || incomingChat?.id || null;
+    setContinualRingReason('admin-incoming-chat', Boolean(activeId) && soundActive, getSoundVolume());
     return () => {
       setContinualRingReason('admin-incoming-chat', false);
     };
-  }, [incomingChat, soundActive, soundVolume]);
+  }, [pendingIncomingChatId, Boolean(incomingChat?.id), soundActive]);
 
   const handleAcceptIncomingChat = (chatTicket: Ticket) => {
     stopRinging();
@@ -1374,16 +1601,26 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
     el.scrollTop = el.scrollHeight;
   }, [selectedTicketId, tickets.find(t => t.id === selectedTicketId)?.messages?.length]);
 
-  // Track seen tickets and seen messages to prevent stale alerts on initial load
+  // Track seen tickets, messages, and inbound emails to prevent stale alerts on initial load
   const seenTicketIds = useRef<Set<string>>(new Set());
   const seenMessageIds = useRef<Set<string>>(new Set());
+  const seenEmailLogIds = useRef<Set<string>>(new Set());
   const isInitialLoad = useRef(true);
+  const isInitialEmailLoad = useRef(true);
+  const [hydrationFallbackDone, setHydrationFallbackDone] = useState(false);
+
+  // Safety fallback if the server is slow/unreachable during initial hydration
+  useEffect(() => {
+    const timer = window.setTimeout(() => setHydrationFallbackDone(true), 6000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
-    if (!tickets || tickets.length === 0) return;
+    if (!tickets) return;
 
     if (isInitialLoad.current) {
-      // Seed initial IDs without sounding alarms
+      if (!initialTicketsLoaded && !hydrationFallbackDone) return;
+      // Seed initial IDs once the first server snapshot finishes so backlog never spams alarms
       tickets.forEach(t => {
         seenTicketIds.current.add(t.id);
         (t.messages || []).forEach(m => seenMessageIds.current.add(m.id));
@@ -1392,36 +1629,44 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
       return;
     }
 
+    if (tickets.length === 0) return;
+
     // Process tickets and detect brand new tickets
     tickets.forEach(ticket => {
+      const isUrgentOrHigh = ticket.priority === 'high' || ticket.priority === 'urgent';
       const isNewTicket = !seenTicketIds.current.has(ticket.id);
       if (isNewTicket) {
         seenTicketIds.current.add(ticket.id);
 
-        // Sound alert
-        if (ticket.priority === 'high' || ticket.priority === 'urgent') {
+        const isPendingLiveChat =
+          ticket.type === 'live_chat' &&
+          ticket.status === 'open' &&
+          !ticket.agentAccepted &&
+          !ticket.agentRejected &&
+          !ticket.autoConvertedAt;
+
+        if (isPendingLiveChat) {
+          // Incoming live chat triggers the continual ring loop directly without overlapping ticket chime
+          setIncomingChat(ticket);
+        } else if (isUrgentOrHigh) {
           playUrgentAlertChime(soundVolume);
         } else {
           playNewTicketChime(soundVolume);
         }
 
-        if (ticket.type === 'live_chat' && ticket.status === 'open' && !ticket.agentAccepted && !ticket.agentRejected && !ticket.autoConvertedAt) {
-          setIncomingChat(ticket);
-        }
-
         // Notification Box
-        const notifType = ticket.source === 'email' ? 'email' : (ticket.priority === 'high' ? 'urgent' : 'ticket');
+        const notifType = ticket.source === 'email' ? 'email' : (isUrgentOrHigh ? 'urgent' : 'ticket');
         pushNotification({
           id: `tkt-${ticket.id}-${Date.now()}`,
           type: notifType,
-          title: `New Ticket [${ticket.id}]: ${ticket.subject}`,
+          title: `${isPendingLiveChat ? 'Incoming Live Chat' : 'New Ticket'} [${ticket.id}]: ${ticket.subject}`,
           sender: `${hipaaMasked ? maskHipaaName(ticket.name) : ticket.name} (${ticket.organization || ticket.department || 'Support'})`,
           message: hipaaMasked
             ? 'HIPAA-protected submission received. Open the Helpdesk Mailbox to review.'
             : (ticket.message || 'New inquiry received in helpdesk queue.'),
           ticketId: ticket.id,
           priority: ticket.priority,
-          actionLabel: 'Open Ticket',
+          actionLabel: isPendingLiveChat ? 'Answer Live Chat' : 'Open Ticket',
           onAction: () => {
             setSelectedTicketId(ticket.id);
             setMailboxCategory(ticket.type === 'live_chat' ? 'live_chat' : 'offline');
@@ -1429,8 +1674,13 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
           }
         });
 
+        bumpTabAlert(isPendingLiveChat ? 'Live Chat' : isUrgentOrHigh ? 'Urgent Ticket' : 'New Ticket');
+
         // Browser desktop notification
-        sendBrowserNotification(`New ${ticket.priority === 'high' ? 'Urgent ' : ''}Ticket #${ticket.id}`, {
+        const desktopTitle = isPendingLiveChat
+          ? `Incoming Live Chat #${ticket.id}`
+          : `New ${isUrgentOrHigh ? 'Urgent ' : ''}Ticket #${ticket.id}`;
+        sendBrowserNotification(desktopTitle, {
           body: hipaaMasked
             ? `Protected submission in ${ticket.department || 'General Support'}. Open mailbox to review.`
             : `${ticket.name}: ${ticket.subject}\nDept: ${ticket.department || 'General Support'}`,
@@ -1448,17 +1698,15 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
 
           // If the message is from client / user (or if it's a new reply arriving)
           if (msg.sender === 'user' && !isNewTicket) {
-            // Sound notification
-            if (ticket.priority === 'high' || ticket.priority === 'urgent') {
+            if (isUrgentOrHigh) {
               playUrgentAlertChime(soundVolume);
             } else {
               playNewMessageChime(soundVolume);
             }
 
-            // Interactive Notification Box
             pushNotification({
               id: `msg-${msg.id}-${Date.now()}`,
-              type: ticket.priority === 'high' ? 'urgent' : 'message',
+              type: isUrgentOrHigh ? 'urgent' : 'message',
               title: `New Message in #${ticket.id}`,
               sender: `${hipaaMasked ? maskHipaaName(ticket.name) : ticket.name} • ${ticket.department || 'Helpdesk'}`,
               message: hipaaMasked ? 'HIPAA-protected message received. Open mailbox to review.' : msg.text,
@@ -1472,7 +1720,8 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
               }
             });
 
-            // Browser desktop notification
+            bumpTabAlert('New Message');
+
             sendBrowserNotification(`New message in #${ticket.id}`, {
               body: hipaaMasked ? 'HIPAA-protected reply received. Open mailbox to review.' : `${ticket.name}: ${msg.text}`,
             }, () => {
@@ -1484,7 +1733,64 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
         }
       });
     });
-  }, [tickets, soundVolume]);
+  }, [tickets, initialTicketsLoaded, hydrationFallbackDone, soundVolume]);
+
+  // Detect brand-new incoming emails in emailLogs
+  useEffect(() => {
+    if (!emailLogs) return;
+    if (isInitialEmailLoad.current) {
+      if (!initialEmailLogsLoaded && !hydrationFallbackDone) return;
+      emailLogs.forEach(log => seenEmailLogIds.current.add(log.id));
+      isInitialEmailLoad.current = false;
+      return;
+    }
+
+    emailLogs.forEach(log => {
+      if (seenEmailLogIds.current.has(log.id)) return;
+      seenEmailLogIds.current.add(log.id);
+
+      const isIncoming = log.direction === 'incoming' || log.status === 'incoming';
+      if (!isIncoming) return;
+
+      playNewTicketChime(soundVolume);
+      const senderLabel = log.senderEmail || log.recipient || 'Email Sender';
+      pushNotification({
+        id: `eml-${log.id}-${Date.now()}`,
+        type: 'email',
+        title: `New Email: ${log.subject || '(No Subject)'}`,
+        sender: hipaaMasked ? maskHipaaEmail(senderLabel) : senderLabel,
+        message: hipaaMasked
+          ? 'HIPAA-protected inbound email received. Open Email Alerts to review.'
+          : (log.body || 'New inbound email logged in helpdesk.'),
+        ticketId: log.ticketId || undefined,
+        priority: log.priority,
+        actionLabel: log.ticketId ? 'Open Ticket' : 'Open Email Alerts',
+        onAction: () => {
+          if (log.ticketId) {
+            setActiveTab('mailbox');
+            openTicketInMailbox(log.ticketId);
+          } else {
+            setActiveTab('email_alerts');
+          }
+        }
+      });
+
+      bumpTabAlert('New Email');
+
+      sendBrowserNotification(`New Email: ${log.subject || 'Inbound Message'}`, {
+        body: hipaaMasked
+          ? 'Protected email received. Open helpdesk to review.'
+          : `From ${senderLabel}`,
+      }, () => {
+        if (log.ticketId) {
+          setActiveTab('mailbox');
+          openTicketInMailbox(log.ticketId);
+        } else {
+          setActiveTab('email_alerts');
+        }
+      });
+    });
+  }, [emailLogs, initialEmailLogsLoaded, hydrationFallbackDone, soundVolume]);
 
   const handleLogout = async () => {
     await logoutAdmin();
@@ -1925,6 +2231,15 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
       const target = cat.slice(5).toLowerCase();
       return (t.department || '').trim().toLowerCase() === target;
     }
+    if (cat.startsWith('org:')) {
+      const targetId = cat.slice(4);
+      const loc = locations.find(l => l.id === targetId);
+      if (!loc) return false;
+      return (
+        t.locationId === loc.id ||
+        (t.organization || '').trim().toLowerCase() === loc.name.trim().toLowerCase()
+      );
+    }
     return true;
   };
 
@@ -1950,9 +2265,15 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
         const matched = departments.find(d => d.name.toLowerCase() === (t.department || '').trim().toLowerCase());
         if (matched) bump(`dept:${matched.name}`, u);
       }
+      const matchedLoc = locations.find(
+        l =>
+          t.locationId === l.id ||
+          (t.organization || '').trim().toLowerCase() === l.name.trim().toLowerCase()
+      );
+      if (matchedLoc) bump(`org:${matchedLoc.id}`, u);
     }
     return counts;
-  }, [tickets, departments, localReadIds, sortResultsByTicketId, inquiryByTicketId, knownDeptNamesLower]);
+  }, [tickets, departments, locations, localReadIds, sortResultsByTicketId, inquiryByTicketId, knownDeptNamesLower]);
 
   const unrecognizedDeptCount: CategoryCounts = countsByCategory['dept:__unrecognized__'] || { total: 0, unread: 0 };
 
@@ -1961,7 +2282,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
       return tickets.filter(t => matchesMailboxCategory(t, mailboxCategory));
     }
     return activeTab === 'live_chat' ? liveChatTickets : offlineTickets;
-  }, [activeTab, mailboxCategory, tickets, liveChatTickets, offlineTickets, localReadIds, sortResultsByTicketId, inquiryByTicketId, knownDeptNamesLower]);
+  }, [activeTab, mailboxCategory, tickets, liveChatTickets, offlineTickets, localReadIds, sortResultsByTicketId, inquiryByTicketId, knownDeptNamesLower, locations]);
 
   const handleMarkCategoryRead = () => {
     const unreadInView = displayTickets.filter(t => isUnread(t));
@@ -1983,6 +2304,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
   const filteredTickets = displayTickets.filter(t => {
     const matchesDept =
       mailboxCategory.startsWith('dept:') ||
+      mailboxCategory.startsWith('org:') ||
       departmentFilter === 'All Departments' ||
       t.department === departmentFilter;
     if (!matchesDept) return false;
@@ -2010,6 +2332,31 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
   const selectedTicket = tickets.find(t => t.id === selectedTicketId);
   const selectedSortResult = selectedTicket ? sortResultsByTicketId[selectedTicket.id] : null;
   const selectedInquiry = selectedTicket ? inquiryByTicketId[selectedTicket.id] || null : null;
+
+  const activeCategoryOrg = mailboxCategory.startsWith('org:')
+    ? locations.find(l => l.id === mailboxCategory.slice(4)) || null
+    : null;
+  const activeCategoryDept = mailboxCategory.startsWith('dept:') && mailboxCategory !== 'dept:__unrecognized__'
+    ? departments.find(d => d.name.toLowerCase() === mailboxCategory.slice(5).toLowerCase()) || null
+    : null;
+  const activeTicketOrg = selectedTicket ? getLocationForTicket(selectedTicket) || null : null;
+  const floatingOrgLocation = activeTicketOrg || activeCategoryOrg || null;
+  const floatingOrgPortalLink = floatingOrgLocation
+    ? portalLinks.find(l => l.kind === 'organization' && l.entityId === floatingOrgLocation.id) || null
+    : null;
+  const activeBannerPortalLink = activeCategoryOrg
+    ? portalLinks.find(l => l.kind === 'organization' && l.entityId === activeCategoryOrg.id) || null
+    : activeCategoryDept
+    ? portalLinks.find(l => l.kind === 'department' && l.entityId === activeCategoryDept.id) || null
+    : null;
+
+  // Automatically surface the separate Customer Details window when opening a Live Chat
+  useEffect(() => {
+    if (selectedTicket?.type === 'live_chat') {
+      setShowCustomerWindow(true);
+      bringCustomerWinFront();
+    }
+  }, [selectedTicket?.id, selectedTicket?.type]);
 
   const getTicketMessages = (ticket: Ticket | undefined): ChatMessage[] => {
     if (!ticket) return [];
@@ -2303,55 +2650,40 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
           className="max-w-[680px] w-full object-contain filter grayscale contrast-125" 
         />
       </div>
-      <header className="relative overflow-hidden bg-slate-900 text-white px-6 py-4 flex items-center justify-between shadow-md z-20">
-        <div className="pointer-events-none select-none absolute -right-8 top-1/2 -translate-y-1/2 opacity-[0.09]" aria-hidden="true">
-          <img src={helpdeskLogo} alt="" className="h-32 w-auto object-contain" />
+      <header className="relative bg-gradient-to-r from-[#dfe3e7] via-[#eceff2] to-[#dfe3e7] border-b border-slate-300 text-slate-900 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 shadow-xs z-20 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <img
+            src={AMP_ATTACHED_LOGO_URL}
+            alt="AMP Multi Organizational Support Helpdesk"
+            className="h-11 sm:h-12 w-auto object-contain rounded-md mix-blend-multiply shrink-0"
+          />
+          <div className="min-w-0 leading-tight">
+            <div className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 truncate">
+              AMP Multi Organizational Support Helpdesk
+            </div>
+            <div className="text-[11px] font-semibold text-blue-800 truncate">
+              helpdesk.myampcg.online
+            </div>
+          </div>
         </div>
-        <div className="relative z-10 flex items-center gap-3">
-          {(() => {
-            const currentAgent = agents.find(a => a.id === authUser?.id || a.email.toLowerCase() === (authUser?.email || '').toLowerCase());
-            const headerAvatar = currentAgent?.avatarUrl || agentAvatarUrl;
-            return headerAvatar ? (
-              <img
-                src={headerAvatar}
-                alt={currentAgent?.name || 'Agent'}
-                className="w-9 h-9 rounded-full object-cover border-2 border-blue-400/60 bg-slate-800 shadow-sm"
-                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-              />
-            ) : (
-              <div className="w-9 h-9 bg-blue-600 rounded-lg flex items-center justify-center">
-                <span className="font-bold text-sm">A</span>
-              </div>
-            );
-          })()}
-          <h1 className="text-xl font-bold tracking-tight">AMP Multi Organizational Support Helpdesk Portal</h1>
-        </div>
-        <div className="flex items-center gap-4 sm:gap-6">
-          {/* Real-time Sound & Alerts Controls */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Compact Sound Alerts Icon Button */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setShowSoundControls(!showSoundControls)}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
                 soundActive 
-                  ? 'bg-blue-600/20 border-blue-400 text-blue-300 hover:bg-blue-600/30' 
-                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                  ? 'bg-white border-blue-300 text-blue-700 hover:bg-blue-50 shadow-2xs' 
+                  : 'bg-slate-200/80 border-slate-300 text-slate-500 hover:bg-white'
               }`}
-              title="Configure message and ticket audio chime alerts and notification preferences"
+              title={soundActive ? `Sound alerts ON (${Math.round(soundVolume * 100)}%)` : 'Sound alerts muted'}
+              aria-label="Sound alerts"
             >
               {soundActive ? (
-                <>
-                  <Volume2 className="w-4 h-4 text-blue-400 animate-pulse" />
-                  <span className="hidden sm:inline">Sound Alerts</span>
-                  <span className="px-1.5 py-0.2 rounded bg-blue-500/30 text-[10px] text-blue-200">
-                    {Math.round(soundVolume * 100)}%
-                  </span>
-                </>
+                <span className="text-sm leading-none" aria-hidden="true">🔊</span>
               ) : (
-                <>
-                  <VolumeX className="w-4 h-4 text-rose-400" />
-                  <span className="hidden sm:inline">Muted</span>
-                </>
+                <span className="text-sm leading-none" aria-hidden="true">🔇</span>
               )}
             </button>
 
@@ -2409,6 +2741,20 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                   />
                 </div>
 
+                {/* Browser audio unlock prompt shown only when browser is still suspending audio */}
+                {audioUnlockState === 'locked' && soundActive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioContext();
+                      playNewMessageChime(soundVolume);
+                    }}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    Tap to Enable Browser Audio
+                  </button>
+                )}
+
                 {/* Sound Preview Test Buttons */}
                 <div className="space-y-1.5 pt-1 border-t border-slate-800">
                   <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 block">
@@ -2417,7 +2763,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                   <div className="grid grid-cols-4 gap-1.5">
                     <button
                       type="button"
-                      onClick={() => playNewMessageChime(soundVolume)}
+                      onClick={() => { unlockAudioContext(); playNewMessageChime(soundVolume); }}
                       className="px-1.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-blue-300 border border-slate-700 text-[10px] font-bold transition-colors cursor-pointer text-center"
                       title="Test client message chime (Slack/iMessage style)"
                     >
@@ -2425,7 +2771,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                     </button>
                     <button
                       type="button"
-                      onClick={() => playNewTicketChime(soundVolume)}
+                      onClick={() => { unlockAudioContext(); playNewTicketChime(soundVolume); }}
                       className="px-1.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-[10px] font-bold transition-colors cursor-pointer text-center"
                       title="Test ticket creation bell chime"
                     >
@@ -2433,7 +2779,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                     </button>
                     <button
                       type="button"
-                      onClick={() => playUrgentAlertChime(soundVolume)}
+                      onClick={() => { unlockAudioContext(); playUrgentAlertChime(soundVolume); }}
                       className="px-1.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 text-[10px] font-bold transition-colors cursor-pointer text-center"
                       title="Test high priority alert"
                     >
@@ -2441,7 +2787,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                     </button>
                     <button
                       type="button"
-                      onClick={() => playIncomingAcceptRing(soundVolume)}
+                      onClick={() => { unlockAudioContext(); playIncomingAcceptRing(soundVolume, true); }}
                       className="px-1.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[10px] font-bold transition-colors cursor-pointer text-center"
                       title="Test continual OnCall accept ringtone"
                     >
@@ -2450,85 +2796,96 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                   </div>
                 </div>
 
-                {/* Browser Desktop Notification Toggle */}
-                <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
-                  <span className="text-slate-300 flex items-center gap-1.5">
-                    <Bell className="w-3.5 h-3.5 text-amber-400" />
-                    Desktop Alerts:
-                  </span>
-                  {browserNotifStatus === 'granted' ? (
-                    <span className="text-emerald-400 font-bold text-[11px] flex items-center gap-1">
-                      <Check className="w-3 h-3" /> Enabled
+                {/* Browser Desktop Notification Toggle & Test */}
+                <div className="pt-2 border-t border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300 flex items-center gap-1.5">
+                      <Bell className="w-3.5 h-3.5 text-amber-400" />
+                      Desktop Alerts:
                     </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleRequestBrowserNotifs}
-                      className="px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded text-[10px] font-bold cursor-pointer"
-                    >
-                      Enable Popups
-                    </button>
+                    {browserNotifStatus === 'granted' ? (
+                      <span className="text-emerald-400 font-bold text-[11px] flex items-center gap-1">
+                        <Check className="w-3 h-3" /> Enabled
+                      </span>
+                    ) : browserNotifStatus === 'denied' ? (
+                      <span className="text-rose-400 font-bold text-[10px]">
+                        Blocked in browser
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleRequestBrowserNotifs}
+                        className="px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded text-[10px] font-bold cursor-pointer"
+                      >
+                        Enable Popups
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleTestNotification}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-blue-600/90 hover:bg-blue-500 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                  >
+                    Test Notification (Toast + Sound + Popup)
+                  </button>
+                  {notifTestResult && (
+                    <p className="text-[10px] leading-snug text-slate-300 bg-slate-800/80 border border-slate-700 rounded-lg px-2 py-1.5">
+                      {notifTestResult}
+                    </p>
                   )}
                 </div>
               </div>
             )}
           </div>
 
-          <div className="flex items-center gap-3 bg-slate-800/90 px-3.5 py-1.5 rounded-xl border border-slate-700 shadow-sm">
-            <span className="text-xs font-semibold text-slate-300">Agent Status:</span>
-            <button
-              type="button"
-              onClick={() => setIsAgentOnline(!isAgentOnline)}
-              className={`flex items-center gap-2 px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer border ${
-                isAgentOnline
-                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300 hover:bg-emerald-500/30 shadow-2xs'
-                  : 'bg-amber-500/20 border-amber-400 text-amber-300 hover:bg-amber-500/30 shadow-2xs'
-              }`}
-              title="Click to toggle agent availability. Setting to Away automatically transitions the chat widget to the offline ticket form."
-            >
-              <span className="relative flex h-2 w-2">
-                {isAgentOnline ? (
-                  <>
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
-                  </>
-                ) : (
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
-                )}
-              </span>
-              <span>{isAgentOnline ? 'ONLINE' : 'AWAY'}</span>
-              <span className="text-[10px] text-slate-400 font-normal">
-                ({isAgentOnline ? 'Live Chat Active' : 'Widget in Ticket Mode'})
-              </span>
-            </button>
-          </div>
-          <div className="h-6 w-px bg-slate-700"></div>
+          {/* Compact Agent Status Emoji/Icon Button */}
+          <button
+            type="button"
+            onClick={() => setIsAgentOnline(!isAgentOnline)}
+            className={`h-9 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer shadow-2xs ${
+              isAgentOnline
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+            }`}
+            title={isAgentOnline ? 'Agent Status: ONLINE (click to set Away)' : 'Agent Status: AWAY (click to go Online)'}
+            aria-label="Toggle agent status"
+          >
+            <span className="text-xs leading-none" aria-hidden="true">{isAgentOnline ? '🟢' : '🟡'}</span>
+            <span className="hidden sm:inline">{isAgentOnline ? 'ON' : 'AWAY'}</span>
+          </button>
+
+          {/* Compact Client View Icon Button */}
           <button
             type="button"
             onClick={() => setIsClientView(true)}
-            className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0"
-            title="Switch to live Client View preview (Portal, Chat Widget, or Plans)"
+            className="w-9 h-9 rounded-xl bg-white hover:bg-sky-50 border border-slate-300 text-sky-700 flex items-center justify-center transition-all cursor-pointer shadow-2xs"
+            title="Client View Preview"
+            aria-label="Client view"
           >
-            <Eye className="w-4 h-4 text-sky-400" />
-            <span>Client View</span>
+            <span className="text-sm leading-none" aria-hidden="true">👁️</span>
           </button>
+
+          {/* Compact New Ticket / Chat Invite Icon Button */}
           <button
             type="button"
             onClick={() => setIsAgentCreateTicketModalOpen(true)}
-            className="flex items-center gap-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all shadow-sm hover:shadow cursor-pointer whitespace-nowrap shrink-0"
-            title="Create new customer ticket and send live chat invitation via email"
+            className="w-9 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-center transition-all cursor-pointer shadow-2xs"
+            title="New Ticket / Chat Invite"
+            aria-label="New ticket or chat invite"
           >
             <Plus className="w-4 h-4" />
-            <span>New Ticket / Chat Invite</span>
           </button>
-          <PWAInstallButton />
-          <div className="h-6 w-px bg-slate-700"></div>
-          <button 
+
+          {/* Logout Button */}
+          <button
+            type="button"
             onClick={handleLogout}
-            className="flex items-center gap-2 text-slate-300 hover:text-white transition-colors text-sm font-medium"
+            className="h-9 px-2.5 rounded-xl bg-white hover:bg-rose-50 border border-slate-300 text-rose-700 flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer shadow-2xs whitespace-nowrap"
+            title="Log out"
+            aria-label="Log out"
           >
-            <LogOut className="w-4 h-4" />
-            Logout
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Logout</span>
           </button>
         </div>
       </header>
@@ -3258,6 +3615,50 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                                         </div>
                                       )}
                                     </div>
+                                    {(() => {
+                                      const linkRec = portalLinks.find(l => l.kind === 'department' && l.entityId === dept.id);
+                                      const uniqueUrl = linkRec ? `${window.location.origin}/p/${linkRec.token}` : '';
+                                      const copyId = `dept-card:${dept.id}`;
+                                      return uniqueUrl ? (
+                                        <div className="mt-3 p-2.5 rounded-lg bg-blue-50/70 border border-blue-200 space-y-1.5">
+                                          <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-blue-900">
+                                            <span>Private Unique Landing Page (Admin Only)</span>
+                                            <div className="flex items-center gap-1">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  navigator.clipboard?.writeText(uniqueUrl).catch(() => {});
+                                                  setCopiedPortalLinkKey(copyId);
+                                                  setTimeout(() => setCopiedPortalLinkKey(null), 1600);
+                                                }}
+                                                className="px-1.5 py-0.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-100 cursor-pointer normal-case font-bold"
+                                              >
+                                                {copiedPortalLinkKey === copyId ? 'Copied!' : 'Copy'}
+                                              </button>
+                                              <a
+                                                href={uniqueUrl}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="px-1.5 py-0.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-100 normal-case font-bold"
+                                              >
+                                                Open
+                                              </a>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleRegeneratePortalLink('department', dept.id, dept.name, dept.code)}
+                                                className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer normal-case font-bold"
+                                                title="Generate a brand-new unique URL (invalidates the old link)"
+                                              >
+                                                Rotate
+                                              </button>
+                                            </div>
+                                          </div>
+                                          <div className="font-mono text-[10px] text-slate-700 truncate bg-white px-2 py-1 rounded border border-blue-100">
+                                            {uniqueUrl}
+                                          </div>
+                                        </div>
+                                      ) : null;
+                                    })()}
                                   </div>
 
                                   {testStatus && (
@@ -5376,7 +5777,20 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setCabinetRefreshing(true);
+                          await refreshCabinetDocs();
+                          setCabinetRefreshing(false);
+                        }}
+                        className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs px-3 py-2 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                        title="Sync newly returned signed PDFs from the portal"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${cabinetRefreshing ? 'animate-spin' : ''}`} />
+                        Refresh Signed PDFs
+                      </button>
                       <button
                         onClick={() => setIsUploadDocModalOpen(true)}
                         className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer"
@@ -5396,6 +5810,12 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
+                      <span className="font-semibold text-slate-500">Signed PDFs:</span>
+                      <span className="font-extrabold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                        {cabinetDocs.filter(d => d.isSignedDocument || d.signedSource || d.name.toUpperCase().includes('SIGNED')).length} executed
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
                       <span className="font-semibold text-slate-500">Ticket Attachments:</span>
                       <span className="font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
                         {cabinetDocs.filter(d => d.category === 'attachment').length} attachments
@@ -5403,7 +5823,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-slate-500">Direct Uploads:</span>
-                      <span className="font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                      <span className="font-extrabold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
                         {cabinetDocs.filter(d => d.category !== 'attachment').length} documents
                       </span>
                     </div>
@@ -5437,6 +5857,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
                       {[
                         { id: 'all', label: 'All Files' },
+                        { id: 'signed', label: 'Signed PDFs' },
                         { id: 'attachment', label: 'Ticket Attachments' },
                         { id: 'contract', label: 'Contracts' },
                         { id: 'identity', label: 'Identity / KYC' },
@@ -5463,12 +5884,16 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                   <div className="flex-1 overflow-y-auto p-6">
                     {(() => {
                       const filtered = cabinetDocs.filter(doc => {
-                        const matchesCategory = cabinetCategoryFilter === 'all' || doc.category === cabinetCategoryFilter;
+                        const isSigned = Boolean(doc.isSignedDocument || doc.signedSource || doc.name.toUpperCase().includes('SIGNED'));
+                        const matchesCategory =
+                          cabinetCategoryFilter === 'all' ||
+                          (cabinetCategoryFilter === 'signed' ? isSigned : doc.category === cabinetCategoryFilter);
                         const term = cabinetSearchTerm.toLowerCase();
                         const matchesSearch = !term || 
                           doc.name.toLowerCase().includes(term) ||
                           (doc.ticketId && doc.ticketId.toLowerCase().includes(term)) ||
                           (doc.ticketSubject && doc.ticketSubject.toLowerCase().includes(term)) ||
+                          (doc.verificationId && doc.verificationId.toLowerCase().includes(term)) ||
                           (doc.notes && doc.notes.toLowerCase().includes(term));
                         return matchesCategory && matchesSearch;
                       });
@@ -5511,10 +5936,27 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                                       alt={doc.name}
                                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                                     />
+                                  ) : isPdf && doc.signatureImageUrl ? (
+                                    <div className="w-full h-full bg-white p-2.5 flex flex-col items-center justify-between">
+                                      <div className="w-full flex items-center justify-between text-[9px] font-bold uppercase tracking-wider text-emerald-700">
+                                        <span>Executed PDF</span>
+                                        <span className="font-mono">{doc.verificationId ? doc.verificationId.slice(0, 12) : 'SIGNED'}</span>
+                                      </div>
+                                      <img
+                                        src={doc.signatureImageUrl}
+                                        alt={`Signature for ${doc.name}`}
+                                        className="max-h-16 max-w-[85%] object-contain"
+                                      />
+                                      <div className="w-full border-t border-slate-200 pt-1 text-[9px] text-center text-slate-500 font-semibold truncate">
+                                        {doc.uploadedBy}
+                                      </div>
+                                    </div>
                                   ) : isPdf ? (
                                     <div className="flex flex-col items-center text-rose-600">
                                       <FileText className="w-12 h-12" />
-                                      <span className="text-[10px] font-extrabold uppercase mt-1 tracking-wider bg-rose-100 text-rose-700 px-2 py-0.5 rounded">PDF Document</span>
+                                      <span className="text-[10px] font-extrabold uppercase mt-1 tracking-wider bg-rose-100 text-rose-700 px-2 py-0.5 rounded">
+                                        {doc.isSignedDocument || doc.signedSource ? 'Signed PDF' : 'PDF Document'}
+                                      </span>
                                     </div>
                                   ) : (
                                     <div className="flex flex-col items-center text-indigo-600">
@@ -5525,7 +5967,12 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                                     </div>
                                   )}
 
-                                  <div className="absolute top-2 left-2">
+                                  <div className="absolute top-2 left-2 flex items-center gap-1">
+                                    {(doc.isSignedDocument || doc.signedSource || doc.name.toUpperCase().includes('SIGNED')) && (
+                                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-2xs bg-emerald-700 text-white">
+                                        SIGNED
+                                      </span>
+                                    )}
                                     <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-2xs ${
                                       doc.category === 'attachment' ? 'bg-indigo-600 text-white' :
                                       doc.category === 'contract' ? 'bg-emerald-600 text-white' :
@@ -6426,8 +6873,14 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                   setMailboxCategory(cat);
                   setSelectedTicketId(null);
                   setCheckedTicketIds([]);
+                  if (cat.startsWith('org:')) {
+                    setShowOrgGuideWindow(true);
+                    bringOrgGuideFront();
+                  }
                 }}
                 departments={departments}
+                locations={locations}
+                portalLinks={portalLinks}
                 countsByCategory={countsByCategory}
                 unrecognizedDeptCount={unrecognizedDeptCount}
                 hipaaMasked={hipaaMasked}
@@ -6436,6 +6889,14 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                 onMarkCategoryRead={handleMarkCategoryRead}
                 lastSortSummary={lastSortSummary}
                 openInquiryCount={openInquiryCount}
+                onNewOrganization={() => {
+                  setEditingOrg(null);
+                  setIsOrgEditorOpen(true);
+                }}
+                onEditOrganization={(loc) => {
+                  setEditingOrg(loc);
+                  setIsOrgEditorOpen(true);
+                }}
               />
 
               {/* Ticket / Submission Thread List */}
@@ -6452,18 +6913,27 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                     <Plus className="w-3.5 h-3.5" />
                     <span>+ Create Ticket &amp; Send Chat Invite</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTosInviteTicket(null);
-                      setIsTosInviteOpen(true);
-                    }}
-                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 bg-slate-900 hover:bg-slate-800 text-amber-200 rounded-xl text-[11px] font-bold transition-colors cursor-pointer"
-                    title="Send TOS.myampcg.online review & signature invitation with Site & Tech Agreements PDF"
-                  >
-                    <FileSignature className="w-3.5 h-3.5 text-amber-300" />
-                    <span>Send TOS.myampcg.online Invite (PDF)</span>
-                  </button>
+                  {/* Drop Select for TOS, Notary & External Invitations */}
+                  <div className="relative">
+                    <select
+                      aria-label="Send invitation"
+                      defaultValue=""
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        e.target.value = '';
+                        handleInvitationDropdownSelect(val, null);
+                      }}
+                      className="w-full py-2 px-3 bg-slate-900 text-white rounded-xl text-xs font-bold border border-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      <option value="" disabled>
+                        Select &amp; Send Invitation...
+                      </option>
+                      <option value="tos">TOS Invitation (TOS.myampcg.online PDF)</option>
+                      <option value="visitor_registration">Visitor Registration Link (AMPCG Foundation E-Sign)</option>
+                      <option value="notary">Notary Invitation (www.ampnotarynow.website)</option>
+                      <option value="external">Send External Link / Custom URL</option>
+                    </select>
+                  </div>
 
                   {/* Status View Tabs: All, New (Unopened), Working / Opened, Resolved */}
                   <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-lg text-[10px] font-bold">
@@ -6797,11 +7267,46 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
               </div>
 
               {/* Ticket Detail / Chat View */}
-              <div className={`flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-slate-50/30 ${!selectedTicketId ? 'hidden md:flex items-center justify-center' : 'flex'}`}>
+              <div className={`flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-slate-50/30 ${!selectedTicketId && !activeCategoryOrg && !activeCategoryDept ? 'hidden md:flex' : 'flex'}`}>
+                {(activeCategoryOrg || activeCategoryDept) && (
+                  <OrganizationDashboardBanner
+                    organization={activeCategoryOrg}
+                    department={activeCategoryDept}
+                    portalLink={activeBannerPortalLink}
+                    ticketCount={countsByCategory[mailboxCategory]?.total || 0}
+                    unreadCount={countsByCategory[mailboxCategory]?.unread || 0}
+                    hasSelectedTicket={Boolean(selectedTicket)}
+                    onOpenOrgGuide={() => {
+                      setShowOrgGuideWindow(true);
+                      bringOrgGuideFront();
+                    }}
+                    onOpenCustomerDetails={() => {
+                      setShowCustomerWindow(true);
+                      bringCustomerWinFront();
+                    }}
+                    onRotateLink={() => {
+                      if (activeCategoryOrg) {
+                        handleRegeneratePortalLink('organization', activeCategoryOrg.id, activeCategoryOrg.name, activeCategoryOrg.code, activeCategoryOrg.defaultDepartment, activeCategoryOrg.logoUrl, {
+                          landingWelcomeTitle: activeCategoryOrg.landingWelcomeTitle,
+                          landingIntro: activeCategoryOrg.landingIntro,
+                          landingInstructions: activeCategoryOrg.landingInstructions,
+                        });
+                      } else if (activeCategoryDept) {
+                        handleRegeneratePortalLink('department', activeCategoryDept.id, activeCategoryDept.name, activeCategoryDept.code);
+                      }
+                    }}
+                  />
+                )}
                 {!selectedTicketId ? (
-                  <div className="text-center text-slate-400">
+                  <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-400">
                     <MessageSquare className="w-12 h-12 mx-auto mb-3 opacity-20" />
-                    <p>Select a request from the list to view details</p>
+                    <p className="font-medium text-slate-500">
+                      {activeCategoryOrg
+                        ? `${activeCategoryOrg.name} dashboard active — select a request from the list or use the floating Org Guide window.`
+                        : activeCategoryDept
+                        ? `${activeCategoryDept.name} dashboard active — select a request from the list.`
+                        : 'Select a request from the list to view details'}
+                    </p>
                   </div>
                 ) : (
                   <>
@@ -6969,37 +7474,56 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                             </button>
                           </div>
 
-                          {/* Send Live Chat Invite Quick Button */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (selectedTicket) {
-                                setInviteTargetTicket(selectedTicket);
-                                setIsInviteModalOpen(true);
-                              }
-                            }}
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                            title="Dispatch direct live chat invitation link to customer via email"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            <span>Send Chat Invite</span>
-                          </button>
+                          {/* Floating Org Guide & Customer Details Window Toggles */}
+                          {floatingOrgLocation && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowOrgGuideWindow(v => !v);
+                                bringOrgGuideFront();
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 font-bold text-xs flex items-center gap-1 cursor-pointer shadow-2xs"
+                              title={`Open floating resizable guide for ${floatingOrgLocation.name}`}
+                            >
+                              <Building2 className="w-3.5 h-3.5 text-sky-700" />
+                              <span className="hidden xl:inline">Org Guide</span>
+                            </button>
+                          )}
+                          {selectedTicket && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowCustomerWindow(v => !v);
+                                bringCustomerWinFront();
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold text-xs flex items-center gap-1 cursor-pointer shadow-2xs"
+                              title="Open separate floating resizable customer details window"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-emerald-700" />
+                              <span className="hidden xl:inline">Customer</span>
+                            </button>
+                          )}
 
-                          {/* Send TOS.myampcg.online Agreement Invite Button */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (selectedTicket) {
-                                setTosInviteTicket(selectedTicket);
-                                setIsTosInviteOpen(true);
-                              }
+                          {/* Invitation Drop Select (TOS / Notary / Live Chat / External Link) */}
+                          <select
+                            aria-label="Send invitation for ticket"
+                            defaultValue=""
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              e.target.value = '';
+                              handleInvitationDropdownSelect(val, selectedTicket || null);
                             }}
-                            className="bg-slate-900 hover:bg-slate-800 text-amber-200 font-bold text-xs px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                            title="Send TOS.myampcg.online invitation requiring review & signature with Site & Tech Agreements PDF (CC signer & helpdesk)"
+                            className="bg-slate-900 text-white font-bold text-xs px-3 py-1.5 rounded-lg border border-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer shadow-2xs"
                           >
-                            <FileSignature className="w-3.5 h-3.5 text-amber-300" />
-                            <span>TOS Agreement Invite</span>
-                          </button>
+                            <option value="" disabled>
+                              Send Invitation...
+                            </option>
+                            <option value="tos">TOS Invitation (PDF)</option>
+                            <option value="visitor_registration">Visitor Registration Link (E-Sign)</option>
+                            <option value="notary">Notary Invitation (ampnotarynow)</option>
+                            <option value="chat">Live Chat Invite</option>
+                            <option value="external">External Link / Custom URL</option>
+                          </select>
 
                           {/* Ticket Options Dropdown */}
                           <div className="relative">
@@ -7585,7 +8109,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
 
       {/* Incoming Chat Continual Ringing Notification Modal */}
       {incomingChat && (
-        <div className="fixed bottom-6 right-6 bg-white border-2 border-rose-500 shadow-2xl rounded-2xl p-5 z-50 max-w-md w-full animate-pulse-border ring-4 ring-rose-500/20">
+        <div className="fixed bottom-6 right-6 bg-white border-2 border-rose-500 shadow-2xl rounded-2xl p-5 z-[60] max-w-md w-full animate-pulse-border ring-4 ring-rose-500/20">
           <div className="flex items-start justify-between gap-3">
             <div className="flex-1">
               <div className="flex items-center gap-2 mb-2">
@@ -7622,8 +8146,22 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                 </p>
               </div>
 
-              <p className="text-[11px] text-amber-700 font-medium mt-2 flex items-center gap-1">
+              <p className="text-[11px] text-amber-700 font-medium mt-2 flex items-center justify-between gap-2">
                 <span>Continues ringing until accepted or converted to an offline ticket.</span>
+                {(!soundActive || audioUnlockState === 'locked') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSoundActiveState(true);
+                      setSoundEnabled(true);
+                      unlockAudioContext();
+                      playIncomingAcceptRing(soundVolume, true);
+                    }}
+                    className="shrink-0 px-2 py-0.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10px] cursor-pointer"
+                  >
+                    Enable Sound
+                  </button>
+                )}
               </p>
             </div>
           </div>
@@ -8352,6 +8890,25 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                 </div>
               )}
             </div>
+
+            {previewDoc.signatureImageUrl && (
+              <div className="px-6 py-3 bg-emerald-50 border-t border-emerald-200 flex flex-wrap items-center justify-between gap-4">
+                <div className="text-xs text-emerald-950 space-y-0.5">
+                  <div className="font-extrabold">Captured Handwritten Signature (Returned to Portal)</div>
+                  <div className="text-[11px] text-emerald-800">
+                    Signed by {previewDoc.uploadedBy}
+                    {previewDoc.verificationId ? ` · ID: ${previewDoc.verificationId}` : ''}
+                  </div>
+                </div>
+                <div className="bg-white border border-emerald-300 rounded-lg px-3 py-1.5 shadow-2xs">
+                  <img
+                    src={previewDoc.signatureImageUrl}
+                    alt={`Handwritten signature for ${previewDoc.name}`}
+                    className="h-12 max-w-[220px] object-contain"
+                  />
+                </div>
+              </div>
+            )}
 
             {previewDoc.notes && (
               <div className="px-6 py-3 bg-white border-t border-slate-200 text-xs text-slate-600 flex items-center gap-2">
@@ -9235,6 +9792,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
       )}
       {!isClientView && (
         <FloatingAgentMessenger
+          suppressAlerts
           onOpenTicket={(ticket) => {
             setMailboxCategory(ticket.type === 'live_chat' ? 'live_chat' : 'offline');
             setActiveTab('mailbox');
@@ -9251,6 +9809,38 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
         }}
         authToken={authToken}
         targetTicket={tosInviteTicket}
+      />
+
+      <VisitorRegistrationModal
+        isOpen={isVisitorRegOpen}
+        onClose={() => {
+          setIsVisitorRegOpen(false);
+          setVisitorRegTicket(null);
+        }}
+        authToken={authToken}
+        targetTicket={visitorRegTicket}
+      />
+
+      <SendExternalLinkModal
+        isOpen={isSendLinkModalOpen}
+        onClose={() => {
+          setIsSendLinkModalOpen(false);
+          setSendLinkTargetTicket(null);
+          setSendLinkPreset(null);
+        }}
+        authToken={authToken}
+        managedLinks={managedPortal.links}
+        targetTicket={sendLinkTargetTicket}
+        initialPreset={sendLinkPreset}
+        onSent={(info) => {
+          if (sendLinkTargetTicket) {
+            addNoteToTicket(
+              sendLinkTargetTicket.id,
+              `External link "${info.linkTitle}" (${info.resolvedUrl}) ${info.emailDispatched ? 'emailed' : 'prepared'} for ${info.recipientEmail} by ${authUser?.name || 'Admin'}.`,
+              authUser?.name || 'Admin'
+            );
+          }
+        }}
       />
 
       <ESignDocumentModal
@@ -9355,6 +9945,11 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
             ticketId: target?.id,
             ticketSubject: target?.subject,
             category: 'contract',
+            isSignedDocument: true,
+            verificationId: result.details.verificationId,
+            sha256Hash: result.details.sha256Hash,
+            signatureImageUrl: result.signaturePngDataUrl,
+            signedSource: 'studio_esign',
             notes: `Verified ${result.details.verificationId} · Disposition: ${result.details.disposition} · SHA-256: ${result.details.sha256Hash.slice(0, 16)}...`,
           });
         }}
@@ -9409,6 +10004,15 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                   }`}
                 >
                   Sales &amp; Plans
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClientViewRoute('/tos')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    clientViewRoute === '/tos' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Terms &amp; E-Sign
                 </button>
               </div>
             </div>
@@ -9497,6 +10101,76 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
           </div>
         </div>
       )}
+      {/* Floating Resizable Organization Response Guide Window */}
+      <FloatingOrgGuideWindow
+        isOpen={showOrgGuideWindow && Boolean(floatingOrgLocation)}
+        onClose={() => setShowOrgGuideWindow(false)}
+        location={floatingOrgLocation}
+        portalLink={floatingOrgPortalLink}
+        zIndex={orgGuideZ}
+        onFocus={bringOrgGuideFront}
+        onRotateLink={(loc) => handleRegeneratePortalLink('organization', loc.id, loc.name, loc.code, loc.defaultDepartment, loc.logoUrl, {
+          landingWelcomeTitle: loc.landingWelcomeTitle,
+          landingIntro: loc.landingIntro,
+          landingInstructions: loc.landingInstructions,
+        })}
+        onInsertTemplate={selectedTicket ? (text) => setReplyText(prev => (prev.trim() ? `${prev}\n\n${text}` : text)) : undefined}
+        onOpenSettings={() => {
+          if (floatingOrgLocation) {
+            setEditingOrg(floatingOrgLocation);
+            setIsOrgEditorOpen(true);
+          }
+        }}
+      />
+
+      {/* Separate Floating Resizable Customer Details Window (auto-opens for Live Requests/Chats) */}
+      <FloatingCustomerDetailsWindow
+        isOpen={showCustomerWindow && Boolean(selectedTicket)}
+        onClose={() => setShowCustomerWindow(false)}
+        ticket={selectedTicket || null}
+        hipaaMasked={hipaaMasked}
+        zIndex={customerWinZ}
+        onFocus={bringCustomerWinFront}
+      />
+
+      {/* Full New / Edit Organization Screen */}
+      <OrganizationEditorModal
+        isOpen={isOrgEditorOpen}
+        onClose={() => {
+          setIsOrgEditorOpen(false);
+          setEditingOrg(null);
+        }}
+        editingLocation={editingOrg}
+        departments={departments}
+        portalLink={
+          editingOrg
+            ? portalLinks.find((l) => l.kind === 'organization' && l.entityId === editingOrg.id) || null
+            : null
+        }
+        onRotateLink={(loc) =>
+          handleRegeneratePortalLink('organization', loc.id, loc.name, loc.code, loc.defaultDepartment, loc.logoUrl, {
+            landingWelcomeTitle: loc.landingWelcomeTitle,
+            landingIntro: loc.landingIntro,
+            landingInstructions: loc.landingInstructions,
+          })
+        }
+        onSave={(payload, existingId) => {
+          if (existingId) {
+            updateLocation(existingId, payload);
+          } else {
+            const created = addLocation(payload);
+            setMailboxCategory(`org:${created.id}`);
+            setSelectedTicketId(null);
+            setShowOrgGuideWindow(true);
+            bringOrgGuideFront();
+          }
+        }}
+      />
+
+      <footer className="relative z-10 px-6 py-3 border-t border-slate-200 bg-white flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-600 shrink-0">
+        <span>© {new Date().getFullYear()} AMP Multi Organizational Support Helpdesk</span>
+        <PWAInstallButton variant="light" />
+      </footer>
       </div>
   );
 }

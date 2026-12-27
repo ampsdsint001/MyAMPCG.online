@@ -20,7 +20,6 @@ export interface TosAgreementPdfPayload {
   signedAt?: string;
   verificationId?: string;
   sha256Hash?: string;
-  typedSignature?: string;
   signatureDataUrl?: string;
   acceptedTosReview?: boolean;
   acceptedSiteAgreement?: boolean;
@@ -333,26 +332,16 @@ export async function generateTosAgreementPdfBytes(
         height: dims.height,
       });
     } catch {
-      if (payload.typedSignature) {
-        page.drawText(toWinAnsi(payload.typedSignature), {
-          x: sigAreaX + 10,
-          y: sigAreaY + 17,
-          size: 16,
-          font: fontItalic,
-          color: dark,
-        });
-      }
+      page.drawText('Signature image could not be embedded.', {
+        x: sigAreaX + 10,
+        y: sigAreaY + 19,
+        size: 8,
+        font: fontItalic,
+        color: muted,
+      });
     }
-  } else if (payload.typedSignature) {
-    page.drawText(toWinAnsi(payload.typedSignature), {
-      x: sigAreaX + 10,
-      y: sigAreaY + 17,
-      size: 16,
-      font: fontItalic,
-      color: dark,
-    });
   } else {
-    page.drawText('Sign online at the link provided in your invitation.', {
+    page.drawText('Sign online using the drawn signature pad.', {
       x: sigAreaX + 10,
       y: sigAreaY + 19,
       size: 8,
