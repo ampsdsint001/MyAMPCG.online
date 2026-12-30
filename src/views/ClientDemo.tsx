@@ -1,11 +1,12 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, Info, Lock, Ticket } from 'lucide-react';
+import { ArrowUpRight, Folder, Info, Lock, Ticket } from 'lucide-react';
 import ChatWidget from '../components/ChatWidget';
 import PWAInstallButton from '../components/PWAInstallButton';
 import { LandingHeaderIcons } from '../components/LandingHeaderIcons';
 import { useHelpdesk } from '../context/HelpdeskContext';
 import { AMP_ATTACHED_LOGO_URL, LIVE_CHAT_VISUAL_URL } from '../utils/brandingAssets';
+import { getEnabledOrgDepartments } from '../utils/orgDepartments';
 
 export default function ClientDemo() {
   const { isAgentOnline, locations } = useHelpdesk();
@@ -13,6 +14,7 @@ export default function ClientDemo() {
   const [highlightChat, setHighlightChat] = useState(false);
   const [requestedTab, setRequestedTab] = useState<'chat' | 'ticket' | null>(null);
   const [requestedTabNonce, setRequestedTabNonce] = useState(0);
+  const [selectedDeptName, setSelectedDeptName] = useState<string>('');
 
   const locCode = searchParams.get('location') || searchParams.get('loc') || '';
   const activeLocation = useMemo(() => {
@@ -20,7 +22,31 @@ export default function ClientDemo() {
     return locations.find(l => l.code.toLowerCase() === locCode.toLowerCase() || l.id === locCode);
   }, [locCode, locations]);
 
-  const focusHelpdeskTab = (tab: 'chat' | 'ticket') => {
+  const enabledOrgDepartments = useMemo(() => {
+    if (!activeLocation) return [];
+    return getEnabledOrgDepartments(activeLocation);
+  }, [activeLocation]);
+
+  const enabledDeptNames = useMemo(
+    () => enabledOrgDepartments.map((d) => d.name),
+    [enabledOrgDepartments]
+  );
+
+  useEffect(() => {
+    if (!activeLocation) {
+      setSelectedDeptName('');
+      return;
+    }
+    const initial =
+      enabledOrgDepartments.find((d) => d.name === activeLocation.defaultDepartment)?.name ||
+      enabledOrgDepartments[0]?.name ||
+      activeLocation.defaultDepartment ||
+      '';
+    setSelectedDeptName(initial);
+  }, [activeLocation, enabledOrgDepartments]);
+
+  const focusHelpdeskTab = (tab: 'chat' | 'ticket', deptName?: string) => {
+    if (deptName) setSelectedDeptName(deptName);
     setRequestedTab(tab);
     setRequestedTabNonce(n => n + 1);
     setHighlightChat(true);
@@ -62,37 +88,89 @@ export default function ClientDemo() {
         />
       </header>
 
-      {/* Main Split Layout: ONLY the 2 Helpdesk Options | Live Chat & Ticket Intake */}
+      {/* Main Split Layout: Welcome/Status + Helpdesk Options | Live Chat & Ticket Intake */}
       <main className="grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
-        {/* Left: Only 2 Options — Live Chat (with visual) or Submit a Helpdesk Ticket */}
         <div className="relative p-6 sm:p-10 lg:p-12 flex flex-col justify-center border-b lg:border-b-0 lg:border-r border-slate-200 bg-[#f8fafc] overflow-y-auto">
           <div className="max-w-lg mx-auto w-full space-y-5">
-            {activeLocation && (
-              <div className="space-y-3">
-                <div className="text-center lg:text-left">
+            <div className="space-y-3">
+              <div className="text-center lg:text-left space-y-1.5">
+                <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2">
                   <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950">
-                    {activeLocation.landingWelcomeTitle || `Welcome to ${activeLocation.name}`}
+                    {activeLocation
+                      ? activeLocation.landingWelcomeTitle || `Welcome to ${activeLocation.name}`
+                      : 'Welcome to AMP Support'}
                   </h1>
-                  <p className="text-sm text-slate-600 mt-1 leading-relaxed whitespace-pre-line">
-                    {activeLocation.landingIntro ||
-                      "We're glad you're here. Start a live conversation or send us a message and our team will personally take care of you."}
-                  </p>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wide border shrink-0 ${
+                      isAgentOnline
+                        ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+                        : 'bg-amber-100 border-amber-300 text-amber-900'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        isAgentOnline ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                      }`}
+                    />
+                    {isAgentOnline ? 'Online' : 'Offline'}
+                  </span>
                 </div>
-                {activeLocation.landingInstructions && (
-                  <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 flex items-start gap-2.5 text-left">
-                    <Info className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 mb-0.5">
-                        Helpful Info &amp; Instructions
-                      </div>
-                      <p className="text-xs sm:text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                        {activeLocation.landingInstructions}
-                      </p>
-                    </div>
-                  </div>
-                )}
+                <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+                  {activeLocation?.landingIntro ||
+                    "We're glad you're here. Start a live conversation or send us a message and our team will personally take care of you."}
+                </p>
+                <p
+                  className={`text-xs font-semibold ${
+                    isAgentOnline ? 'text-emerald-700' : 'text-amber-800'
+                  }`}
+                >
+                  {isAgentOnline
+                    ? 'Support is currently online — live chat and ticket submission are open.'
+                    : 'Support is currently offline — please submit a helpdesk ticket and our team will follow up.'}
+                </p>
               </div>
-            )}
+              {activeLocation?.landingInstructions && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 flex items-start gap-2.5 text-left">
+                  <Info className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900 mb-0.5">
+                      Helpful Info &amp; Instructions
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-700 whitespace-pre-line leading-relaxed">
+                      {activeLocation.landingInstructions}
+                    </p>
+                  </div>
+                </div>
+              )}
+              {activeLocation && enabledOrgDepartments.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                    <Folder className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Select a Department</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {enabledOrgDepartments.map((dept) => {
+                      const isSelected = selectedDeptName === dept.name;
+                      return (
+                        <button
+                          key={dept.id}
+                          type="button"
+                          onClick={() => focusHelpdeskTab(isAgentOnline ? 'chat' : 'ticket', dept.name)}
+                          title={dept.description || dept.name}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-blue-400 hover:bg-blue-50/60'
+                          }`}
+                        >
+                          {dept.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="space-y-4">
               {/* Option 1: Live Chat with bespoke image visual */}
@@ -112,11 +190,11 @@ export default function ClientDemo() {
                     className={`absolute top-3 right-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-xs ${
                       isAgentOnline
                         ? 'bg-emerald-600 text-white'
-                        : 'bg-amber-500 text-white'
+                        : 'bg-amber-600 text-white'
                     }`}
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                    {isAgentOnline ? 'Online' : 'Away'}
+                    {isAgentOnline ? 'Online' : 'Offline'}
                   </span>
                 </div>
                 <div className="p-5 flex items-center justify-between gap-4">
@@ -125,7 +203,7 @@ export default function ClientDemo() {
                     <p className="text-sm text-slate-600 mt-0.5">
                       {isAgentOnline
                         ? 'Start a real-time conversation with our support team.'
-                        : 'Agents are away right now — submit a helpdesk ticket instead.'}
+                        : 'Support is offline right now — submit a helpdesk ticket instead.'}
                     </p>
                   </div>
                   <span className="w-10 h-10 rounded-xl bg-slate-950 text-white flex items-center justify-center shrink-0 group-hover:bg-blue-700 transition-colors">
@@ -155,6 +233,15 @@ export default function ClientDemo() {
                   <ArrowUpRight className="w-5 h-5" />
                 </span>
               </button>
+
+              {/* Check Existing Ticket Status (Email Authentication) */}
+              <Link
+                to="/check-status"
+                className="group w-full px-4 py-3 rounded-xl bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 text-slate-800 transition-all flex items-center justify-between gap-3 text-xs font-bold"
+              >
+                <span>Already have a ticket? Check status with email verification</span>
+                <ArrowUpRight className="w-4 h-4 text-blue-700 shrink-0" />
+              </Link>
             </div>
           </div>
         </div>
@@ -173,7 +260,8 @@ export default function ClientDemo() {
             requestedTabNonce={requestedTabNonce}
             initialOrganization={activeLocation?.name}
             initialLocationId={activeLocation?.id}
-            initialDepartment={activeLocation?.defaultDepartment}
+            initialDepartment={selectedDeptName || activeLocation?.defaultDepartment}
+            availableDepartments={enabledDeptNames.length > 0 ? enabledDeptNames : undefined}
           />
         </div>
       </main>

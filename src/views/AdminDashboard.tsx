@@ -34,6 +34,7 @@ import { OrganizationDashboardBanner } from '../components/OrganizationDashboard
 import { FloatingOrgGuideWindow, FloatingCustomerDetailsWindow } from '../components/OrgWorkspaceWindows';
 import { OrganizationEditorModal } from '../components/OrganizationEditorModal';
 import { resizeImageToDataUrl } from '../utils/esignPdf';
+import { computeAnalyticsOverview, triggerCsvDownload } from '../utils/analyticsCsv';
 import { 
   playNewMessageChime, 
   playNewTicketChime, 
@@ -316,33 +317,57 @@ export default function AdminDashboard() {
     });
   }, [tickets, reportSearchTerm, reportStatusFilter, reportDeptFilter, reportPriorityFilter, reportDateRange, reportTypeFilter]);
 
-  const handleExportReportCSV = () => {
-    if (filteredReportTickets.length === 0) {
-      alert('No tickets available to export under current filters.');
-      return;
+  const [exportingCsvMode, setExportingCsvMode] = useState<'detailed' | 'summary' | null>(null);
+  const [csvExportError, setCsvExportError] = useState<string | null>(null);
+
+  const reportAnalytics = useMemo(
+    () => computeAnalyticsOverview(filteredReportTickets),
+    [filteredReportTickets]
+  );
+
+  const downloadAnalyticsCsvFromServer = async (
+    mode: 'detailed' | 'summary',
+    useReportFilters: boolean
+  ) => {
+    setExportingCsvMode(mode);
+    setCsvExportError(null);
+    try {
+      const params = new URLSearchParams({ mode });
+      if (useReportFilters) {
+        if (reportTypeFilter !== 'all') params.set('type', reportTypeFilter);
+        if (reportStatusFilter !== 'all') params.set('status', reportStatusFilter);
+        if (reportDeptFilter !== 'all') params.set('department', reportDeptFilter);
+        if (reportPriorityFilter !== 'all') params.set('priority', reportPriorityFilter);
+        if (reportDateRange !== 'all') params.set('dateRange', reportDateRange);
+        if (reportSearchTerm.trim()) params.set('search', reportSearchTerm.trim());
+      }
+      const res = await fetch(`/api/analytics/export-csv?${params.toString()}`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.error || 'Could not export analytics CSV.');
+      }
+      const csvText = await res.text();
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const filename =
+        mode === 'summary'
+          ? `helpdesk-analytics-summary-${dateStamp}.csv`
+          : `tickets-and-chat-analytics-${dateStamp}.csv`;
+      triggerCsvDownload(csvText.replace(/^\uFEFF/, ''), filename);
+    } catch (err: any) {
+      setCsvExportError(err?.message || 'Failed to download CSV export.');
+    } finally {
+      setExportingCsvMode(null);
     }
-    const headers = ['Ticket ID', 'Type', 'Status', 'Priority', 'Department', 'Requester Name', 'Requester Email', 'Subject', 'Created At', 'Resolved At', 'Resolution Notes'];
-    const rows = filteredReportTickets.map(t => [
-      `"${t.id}"`,
-      `"${t.type}"`,
-      `"${t.status}"`,
-      `"${t.priority || 'medium'}"`,
-      `"${t.department || 'General Support'}"`,
-      `"${(t.name || '').replace(/"/g, '""')}"`,
-      `"${(t.email || '').replace(/"/g, '""')}"`,
-      `"${(t.subject || '').replace(/"/g, '""')}"`,
-      `"${t.createdAt}"`,
-      `"${t.resolvedAt || ''}"`,
-      `"${(t.resolutionNotes || '').replace(/"/g, '""')}"`
-    ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `tickets-summary-report-${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  };
+
+  const handleExportReportCSV = () => {
+    void downloadAnalyticsCsvFromServer('detailed', true);
+  };
+
+  const handleExportAnalyticsSummaryCSV = () => {
+    void downloadAnalyticsCsvFromServer('summary', true);
   };
 
   const handlePrintReport = () => {
@@ -641,6 +666,7 @@ export default function AdminDashboard() {
         landingWelcomeTitle: l.landingWelcomeTitle,
         landingIntro: l.landingIntro,
         landingInstructions: l.landingInstructions,
+        departments: l.departments,
       })),
     ];
     fetch('/api/portal-links/ensure', {
@@ -671,6 +697,7 @@ export default function AdminDashboard() {
       landingWelcomeTitle?: string;
       landingIntro?: string;
       landingInstructions?: string;
+      departments?: LocationConfig['departments'];
     }
   ) => {
     if (!authToken) return;
@@ -5447,11 +5474,22 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                               <button
                                 type="button"
                                 onClick={handleExportReportCSV}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-sm transition-colors cursor-pointer"
-                                title="Download filtered ticket report as CSV"
+                                disabled={exportingCsvMode !== null}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-sm transition-colors cursor-pointer"
+                                title="Download filtered ticket and chat analytics rows as CSV"
                               >
                                 <Download className="w-4 h-4" />
-                                Export CSV
+                                {exportingCsvMode === 'detailed' ? 'Exporting...' : 'Export Tickets & Chats CSV'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleExportAnalyticsSummaryCSV}
+                                disabled={exportingCsvMode !== null}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-sm transition-colors cursor-pointer"
+                                title="Download aggregated analytics summary by organization, department, priority, and status as CSV"
+                              >
+                                <BarChart3 className="w-4 h-4" />
+                                {exportingCsvMode === 'summary' ? 'Exporting...' : 'Export Summary CSV'}
                               </button>
                               <button
                                 type="button"
@@ -5482,6 +5520,19 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                             </div>
                           </div>
 
+                          {csvExportError && (
+                            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-800 flex items-center justify-between gap-2">
+                              <span>{csvExportError}</span>
+                              <button
+                                type="button"
+                                onClick={() => setCsvExportError(null)}
+                                className="font-bold hover:text-rose-950 cursor-pointer"
+                              >
+                                &times;
+                              </button>
+                            </div>
+                          )}
+
                           {/* KPI Metrics Cards */}
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                             <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
@@ -5501,11 +5552,9 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                             <div className="bg-emerald-50/60 p-3.5 rounded-xl border border-emerald-200">
                               <div className="text-[11px] font-bold text-emerald-600 uppercase tracking-wider">Resolved Rate</div>
                               <div className="text-xl font-extrabold text-emerald-900 mt-0.5 flex items-baseline gap-2">
-                                {filteredReportTickets.length > 0 
-                                  ? `${Math.round((filteredReportTickets.filter(t => t.status === 'resolved').length / filteredReportTickets.length) * 100)}%` 
-                                  : '0%'}
+                                {reportAnalytics.resolutionRatePct}%
                                 <span className="text-[11px] font-normal text-emerald-600">
-                                  ({filteredReportTickets.filter(t => t.status === 'resolved').length} closed)
+                                  ({reportAnalytics.resolvedCount} closed)
                                 </span>
                               </div>
                             </div>
@@ -5514,6 +5563,44 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                               <div className="text-xl font-extrabold text-rose-900 mt-0.5 flex items-baseline gap-2">
                                 {filteredReportTickets.filter(t => t.priority === 'urgent' || t.priority === 'high').length}
                                 <span className="text-[11px] font-normal text-rose-600">critical attention</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Chat & Response Analytics KPI Row */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                            <div className="bg-sky-50/70 p-3 rounded-xl border border-sky-200">
+                              <div className="text-[10px] font-bold text-sky-700 uppercase tracking-wider">Live Chats</div>
+                              <div className="text-lg font-extrabold text-sky-950 mt-0.5">
+                                {reportAnalytics.liveChats}
+                                <span className="text-[11px] font-normal text-sky-700 ml-1.5">
+                                  ({reportAnalytics.offlineTickets} tickets)
+                                </span>
+                              </div>
+                            </div>
+                            <div className="bg-indigo-50/70 p-3 rounded-xl border border-indigo-200">
+                              <div className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider">Chat Messages</div>
+                              <div className="text-lg font-extrabold text-indigo-950 mt-0.5">
+                                {reportAnalytics.totalMessages}
+                                <span className="text-[11px] font-normal text-indigo-700 ml-1.5">
+                                  avg {reportAnalytics.avgMessagesPerTicket}/thread
+                                </span>
+                              </div>
+                            </div>
+                            <div className="bg-amber-50/70 p-3 rounded-xl border border-amber-200">
+                              <div className="text-[10px] font-bold text-amber-800 uppercase tracking-wider">Avg First Response</div>
+                              <div className="text-lg font-extrabold text-amber-950 mt-0.5">
+                                {reportAnalytics.avgFirstResponseMin !== null
+                                  ? `${reportAnalytics.avgFirstResponseMin} min`
+                                  : '—'}
+                              </div>
+                            </div>
+                            <div className="bg-violet-50/70 p-3 rounded-xl border border-violet-200">
+                              <div className="text-[10px] font-bold text-violet-700 uppercase tracking-wider">Avg Resolution</div>
+                              <div className="text-lg font-extrabold text-violet-950 mt-0.5">
+                                {reportAnalytics.avgResolutionHrs !== null
+                                  ? `${reportAnalytics.avgResolutionHrs} hrs`
+                                  : '—'}
                               </div>
                             </div>
                           </div>
@@ -6935,6 +7022,37 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                     </select>
                   </div>
 
+                  {/* Quick Export Ticket & Chat Analytics CSV (no PIN required) */}
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void downloadAnalyticsCsvFromServer('detailed', false)}
+                        disabled={exportingCsvMode !== null}
+                        className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                        title="Export all ticket and chat analytics rows as CSV"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{exportingCsvMode === 'detailed' ? 'Exporting...' : 'Export CSV'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void downloadAnalyticsCsvFromServer('summary', false)}
+                        disabled={exportingCsvMode !== null}
+                        className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                        title="Export aggregated ticket and chat analytics summary as CSV"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5" />
+                        <span>{exportingCsvMode === 'summary' ? 'Exporting...' : 'Summary CSV'}</span>
+                      </button>
+                    </div>
+                    {csvExportError && (
+                      <p className="text-[10px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-2 py-1">
+                        {csvExportError}
+                      </p>
+                    )}
+                  </div>
+
                   {/* Status View Tabs: All, New (Unopened), Working / Opened, Resolved */}
                   <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-lg text-[10px] font-bold">
                     <button
@@ -7273,6 +7391,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                     organization={activeCategoryOrg}
                     department={activeCategoryDept}
                     portalLink={activeBannerPortalLink}
+                    isAgentOnline={isAgentOnline}
                     ticketCount={countsByCategory[mailboxCategory]?.total || 0}
                     unreadCount={countsByCategory[mailboxCategory]?.unread || 0}
                     hasSelectedTicket={Boolean(selectedTicket)}
@@ -7290,6 +7409,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
                           landingWelcomeTitle: activeCategoryOrg.landingWelcomeTitle,
                           landingIntro: activeCategoryOrg.landingIntro,
                           landingInstructions: activeCategoryOrg.landingInstructions,
+                          departments: activeCategoryOrg.departments,
                         });
                       } else if (activeCategoryDept) {
                         handleRegeneratePortalLink('department', activeCategoryDept.id, activeCategoryDept.name, activeCategoryDept.code);
@@ -10113,6 +10233,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
           landingWelcomeTitle: loc.landingWelcomeTitle,
           landingIntro: loc.landingIntro,
           landingInstructions: loc.landingInstructions,
+          departments: loc.departments,
         })}
         onInsertTemplate={selectedTicket ? (text) => setReplyText(prev => (prev.trim() ? `${prev}\n\n${text}` : text)) : undefined}
         onOpenSettings={() => {
@@ -10142,6 +10263,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
         }}
         editingLocation={editingOrg}
         departments={departments}
+        isAgentOnline={isAgentOnline}
         portalLink={
           editingOrg
             ? portalLinks.find((l) => l.kind === 'organization' && l.entityId === editingOrg.id) || null
@@ -10152,6 +10274,7 @@ Helpdesk Link: https://helpdesk-chat-widget.ai.studio`;
             landingWelcomeTitle: loc.landingWelcomeTitle,
             landingIntro: loc.landingIntro,
             landingInstructions: loc.landingInstructions,
+            departments: loc.departments,
           })
         }
         onSave={(payload, existingId) => {

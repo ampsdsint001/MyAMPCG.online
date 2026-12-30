@@ -15,6 +15,7 @@ import TosSignPage from './views/TosSignPage';
 import ScopedHelpdeskPage from './views/ScopedHelpdeskPage';
 import TicketAccessPage from './views/TicketAccessPage';
 import VisitorRegistrationPage from './views/VisitorRegistrationPage';
+import TicketStatusCheckPage from './views/TicketStatusCheckPage';
 import OfflineIndicator from './components/OfflineIndicator';
 
 export default function App() {
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="/" element={<ClientDemo />} />
           <Route path="/p/:token" element={<ScopedHelpdeskPage />} />
           <Route path="/ticket/:token" element={<TicketAccessPage />} />
+          <Route path="/check-status" element={<TicketStatusCheckPage />} />
           <Route path="/plans" element={<ManagedPlans />} />
           <Route path="/widget-embed" element={<WidgetEmbed />} />
           <Route path="/tos" element={<TosSignPage />} />

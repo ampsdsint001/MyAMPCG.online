@@ -4,6 +4,24 @@ export const VISITOR_FOUNDATION_LOGO_URL =
 export const VISITOR_ORG_NAME = 'AMPCG Foundation.org';
 export const VISITOR_ORG_TAGLINE = 'Community Support & Referral Network';
 export const VISITOR_HELPDESK_EMAIL = 'helpdesk@myampcg.online';
+export const VISITOR_PUBLIC_DOMAIN_URL = 'https://visitorregistration.myampcg.online';
+
+export const SMS_CARRIER_GATEWAYS: Array<{ id: string; label: string; domain: string }> = [
+  { id: '', label: 'Auto (Twilio SMS) / Open Messages App', domain: '' },
+  { id: 'att', label: 'AT&T (txt.att.net)', domain: 'txt.att.net' },
+  { id: 'tmobile', label: 'T-Mobile (tmomail.net)', domain: 'tmomail.net' },
+  { id: 'verizon', label: 'Verizon (vtext.com)', domain: 'vtext.com' },
+  { id: 'cricket', label: 'Cricket (sms.cricketwireless.net)', domain: 'sms.cricketwireless.net' },
+  { id: 'metro', label: 'Metro by T-Mobile (mymetropcs.com)', domain: 'mymetropcs.com' },
+  { id: 'boost', label: 'Boost Mobile (sms.myboostmobile.com)', domain: 'sms.myboostmobile.com' },
+  { id: 'uscellular', label: 'US Cellular (email.uscc.net)', domain: 'email.uscc.net' },
+];
+
+export function buildVisitorSmsText(params?: { visitorName?: string; url?: string }): string {
+  const url = (params?.url || VISITOR_PUBLIC_DOMAIN_URL).trim();
+  const greeting = params?.visitorName?.trim() ? `Hi ${params.visitorName.trim()}, ` : '';
+  return `${greeting}${VISITOR_ORG_NAME}: Please complete your visitor registration, agree to the terms, and sign here: ${url}`;
+}
 
 export interface VisitorAgreementClause {
   number: string;

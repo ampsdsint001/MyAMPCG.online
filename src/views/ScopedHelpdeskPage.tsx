@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowUpRight, Info, Lock, Ticket } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Folder, Info, Lock, Ticket } from 'lucide-react';
 import ChatWidget from '../components/ChatWidget';
 import PWAInstallButton from '../components/PWAInstallButton';
 import { LandingHeaderIcons } from '../components/LandingHeaderIcons';
 import { useHelpdesk } from '../context/HelpdeskContext';
 import { AMP_ATTACHED_LOGO_URL, LIVE_CHAT_VISUAL_URL } from '../utils/brandingAssets';
+import { OrganizationDepartment } from '../types';
+import { getEnabledOrgDepartments } from '../utils/orgDepartments';
 
 interface ScopedPortalMeta {
   kind: 'department' | 'organization';
@@ -17,6 +19,7 @@ interface ScopedPortalMeta {
   landingWelcomeTitle?: string;
   landingIntro?: string;
   landingInstructions?: string;
+  departments?: OrganizationDepartment[];
 }
 
 export default function ScopedHelpdeskPage() {
@@ -26,6 +29,7 @@ export default function ScopedHelpdeskPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [portal, setPortal] = useState<ScopedPortalMeta | null>(null);
+  const [selectedDeptName, setSelectedDeptName] = useState<string>('');
   const [highlightChat, setHighlightChat] = useState(false);
   const [requestedTab, setRequestedTab] = useState<'chat' | 'ticket' | null>(null);
   const [requestedTabNonce, setRequestedTabNonce] = useState(0);
@@ -40,12 +44,34 @@ export default function ScopedHelpdeskPage() {
           throw new Error(data.error || 'This support link is invalid or has been replaced.');
         }
         setPortal(data.portal);
+        if (data.portal.kind === 'organization') {
+          const enabled = getEnabledOrgDepartments(data.portal);
+          const initial =
+            enabled.find((d) => d.name === data.portal.defaultDepartment)?.name ||
+            enabled[0]?.name ||
+            data.portal.defaultDepartment ||
+            '';
+          setSelectedDeptName(initial);
+        } else {
+          setSelectedDeptName(data.portal.name || '');
+        }
       })
       .catch((err) => setError(err?.message || 'Unable to load this support page.'))
       .finally(() => setLoading(false));
   }, [token]);
 
-  const focusHelpdeskTab = (tab: 'chat' | 'ticket') => {
+  const enabledOrgDepartments = useMemo(() => {
+    if (!portal || portal.kind !== 'organization') return [];
+    return getEnabledOrgDepartments(portal);
+  }, [portal]);
+
+  const enabledDeptNames = useMemo(
+    () => enabledOrgDepartments.map((d) => d.name),
+    [enabledOrgDepartments]
+  );
+
+  const focusHelpdeskTab = (tab: 'chat' | 'ticket', deptName?: string) => {
+    if (deptName) setSelectedDeptName(deptName);
     setRequestedTab(tab);
     setRequestedTabNonce(n => n + 1);
     setHighlightChat(true);
@@ -123,13 +149,38 @@ export default function ScopedHelpdeskPage() {
                     className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-contain bg-white p-2 border border-slate-200 shadow-xs shrink-0"
                   />
                 )}
-                <div className="min-w-0">
-                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950">
-                    {portal.landingWelcomeTitle || `Welcome to ${portal.name}`}
-                  </h1>
-                  <p className="text-sm text-slate-600 mt-1 leading-relaxed whitespace-pre-line">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                    <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950">
+                      {portal.landingWelcomeTitle || `Welcome to ${portal.name}`}
+                    </h1>
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wide border shrink-0 ${
+                        isAgentOnline
+                          ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+                          : 'bg-amber-100 border-amber-300 text-amber-900'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          isAgentOnline ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                        }`}
+                      />
+                      {isAgentOnline ? 'Online' : 'Offline'}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
                     {portal.landingIntro ||
                       "We're glad you're here. Start a live conversation or send us a message and our team will personally take care of you."}
+                  </p>
+                  <p
+                    className={`text-xs font-semibold ${
+                      isAgentOnline ? 'text-emerald-700' : 'text-amber-800'
+                    }`}
+                  >
+                    {isAgentOnline
+                      ? 'Support is currently online — live chat and ticket submission are open.'
+                      : 'Support is currently offline — please submit a helpdesk ticket and our team will follow up.'}
                   </p>
                 </div>
               </div>
@@ -148,6 +199,35 @@ export default function ScopedHelpdeskPage() {
                 </div>
               )}
 
+              {portal.kind === 'organization' && enabledOrgDepartments.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                    <Folder className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Select a Department</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {enabledOrgDepartments.map((dept) => {
+                      const isSelected = selectedDeptName === dept.name;
+                      return (
+                        <button
+                          key={dept.id}
+                          type="button"
+                          onClick={() => focusHelpdeskTab(isAgentOnline ? 'chat' : 'ticket', dept.name)}
+                          title={dept.description || dept.name}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-blue-400 hover:bg-blue-50/60'
+                          }`}
+                        >
+                          {dept.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-4">
                 <button
                   type="button"
@@ -162,11 +242,11 @@ export default function ScopedHelpdeskPage() {
                     />
                     <span
                       className={`absolute top-3 right-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-xs ${
-                        isAgentOnline ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-white'
+                        isAgentOnline ? 'bg-emerald-600 text-white' : 'bg-amber-600 text-white'
                       }`}
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                      {isAgentOnline ? 'Online' : 'Away'}
+                      {isAgentOnline ? 'Online' : 'Offline'}
                     </span>
                   </div>
                   <div className="p-5 flex items-center justify-between gap-4">
@@ -175,7 +255,7 @@ export default function ScopedHelpdeskPage() {
                       <p className="text-sm text-slate-600 mt-0.5">
                         {isAgentOnline
                           ? `Chat directly with someone from ${portal.name} right now.`
-                          : `Leave a message and ${portal.name} will reach right back out.`}
+                          : `Support is offline — leave a message and ${portal.name} will reach right back out.`}
                       </p>
                     </div>
                     <span className="w-10 h-10 rounded-xl bg-slate-950 text-white flex items-center justify-center shrink-0 group-hover:bg-blue-700 transition-colors">
@@ -204,6 +284,15 @@ export default function ScopedHelpdeskPage() {
                     <ArrowUpRight className="w-5 h-5" />
                   </span>
                 </button>
+
+                {/* Check Existing Ticket Status (Email Authentication) */}
+                <Link
+                  to="/check-status"
+                  className="group w-full px-4 py-3 rounded-xl bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 text-slate-800 transition-all flex items-center justify-between gap-3 text-xs font-bold"
+                >
+                  <span>Already have a ticket? Check status with email verification</span>
+                  <ArrowUpRight className="w-4 h-4 text-blue-700 shrink-0" />
+                </Link>
               </div>
             </div>
           </div>
@@ -219,9 +308,18 @@ export default function ScopedHelpdeskPage() {
               isEmbedded={true}
               requestedTab={requestedTab}
               requestedTabNonce={requestedTabNonce}
-              initialDepartment={portal.kind === 'department' ? portal.name : portal.defaultDepartment}
+              initialDepartment={
+                portal.kind === 'department'
+                  ? portal.name
+                  : selectedDeptName || portal.defaultDepartment
+              }
               initialOrganization={portal.kind === 'organization' ? portal.name : undefined}
               initialLocationId={portal.kind === 'organization' ? portal.entityId : undefined}
+              availableDepartments={
+                portal.kind === 'organization' && enabledDeptNames.length > 0
+                  ? enabledDeptNames
+                  : undefined
+              }
             />
           </div>
         </main>

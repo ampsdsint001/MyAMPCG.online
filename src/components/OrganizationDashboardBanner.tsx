@@ -9,11 +9,13 @@ import {
   User,
 } from 'lucide-react';
 import { DepartmentConfig, LocationConfig, PortalLandingLink } from '../types';
+import { getEnabledOrgDepartments } from '../utils/orgDepartments';
 
 interface OrganizationDashboardBannerProps {
   organization?: LocationConfig | null;
   department?: DepartmentConfig | null;
   portalLink?: PortalLandingLink | null;
+  isAgentOnline?: boolean;
   ticketCount: number;
   unreadCount: number;
   onOpenOrgGuide?: () => void;
@@ -26,6 +28,7 @@ export function OrganizationDashboardBanner({
   organization,
   department,
   portalLink,
+  isAgentOnline = true,
   ticketCount,
   unreadCount,
   onOpenOrgGuide,
@@ -40,6 +43,7 @@ export function OrganizationDashboardBanner({
   const isOrg = Boolean(organization);
   const title = organization?.name || department?.name || '';
   const code = organization?.code || department?.code || '';
+  const enabledDepts = isOrg ? getEnabledOrgDepartments(organization) : [];
   const uniqueUrl = portalLink
     ? `${typeof window !== 'undefined' ? window.location.origin : ''}/p/${portalLink.token}`
     : '';
@@ -72,13 +76,23 @@ export function OrganizationDashboardBanner({
                   {code}
                 </span>
               )}
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide border ${
+                  isAgentOnline
+                    ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                    : 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${isAgentOnline ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                {isAgentOnline ? 'Online' : 'Offline'}
+              </span>
               <span className="text-[10px] font-semibold text-slate-300">
                 {ticketCount} total{unreadCount > 0 ? ` · ${unreadCount} new` : ''}
               </span>
             </div>
             <div className="text-[11px] text-slate-300 truncate mt-0.5">
               {isOrg
-                ? `${organization?.defaultDepartment || 'General Support'} · SLA ${organization?.slaTargetHours || 4}h${organization?.contactPerson ? ` · Contact: ${organization.contactPerson}` : ''}`
+                ? `${enabledDepts.length} active dept${enabledDepts.length === 1 ? '' : 's'} · Default: ${organization?.defaultDepartment || 'General Support'} · SLA ${organization?.slaTargetHours || 4}h${organization?.contactPerson ? ` · Contact: ${organization.contactPerson}` : ''}`
                 : department?.description || `Lead: ${department?.leadName || 'Unassigned'}`}
             </div>
           </div>
@@ -109,6 +123,24 @@ export function OrganizationDashboardBanner({
           )}
         </div>
       </div>
+
+      {/* Active organization departments */}
+      {isOrg && enabledDepts.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+          <span className="font-bold uppercase tracking-wider text-slate-400 mr-0.5">
+            Departments:
+          </span>
+          {enabledDepts.map((d) => (
+            <span
+              key={d.id}
+              className="px-2 py-0.5 rounded-md bg-white/10 border border-white/15 text-slate-100 font-semibold"
+              title={d.description || d.name}
+            >
+              {d.name}
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Unique Corresponding Landing Page displayed directly inside this dashboard */}
       {uniqueUrl && (

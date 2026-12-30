@@ -5,6 +5,7 @@ import { useHelpdesk } from '../context/HelpdeskContext';
 import OfficialSignature from './OfficialSignature';
 import { formatSessionRecapEmail, getPlainTextSignature, captureOriginatingContext, matchLocationByOrigin, helpdeskLogo, AMP_NOTARY_NOW_URL } from '../utils/correspondence';
 import { ChatMessage, ChatAttachment, Ticket } from '../types';
+import { getEnabledOrgDepartmentNames, getOrganizationByNameOrId } from '../utils/orgDepartments';
 import NotificationBox, { HelpdeskNotificationItem } from './NotificationBox';
 import HIPAADisclaimer, { HIPAA_DISCLAIMER_VERSION } from './HIPAADisclaimer';
 import ESignDocumentModal, { ESignSourceDocument } from './ESignDocumentModal';
@@ -27,6 +28,7 @@ interface ChatWidgetProps {
   initialDepartment?: string;
   initialOrganization?: string;
   initialLocationId?: string;
+  availableDepartments?: string[];
 }
 
 function ClientNotarizationInstructions() {
@@ -61,7 +63,7 @@ function ClientNotarizationInstructions() {
   );
 }
 
-export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: externalIsOpen, setIsOpen: externalSetIsOpen, isEmbedded, requestedTab, requestedTabNonce, initialDepartment, initialOrganization, initialLocationId }: ChatWidgetProps) {
+export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: externalIsOpen, setIsOpen: externalSetIsOpen, isEmbedded, requestedTab, requestedTabNonce, initialDepartment, initialOrganization, initialLocationId, availableDepartments }: ChatWidgetProps) {
   const [internalIsOpen, setInternalIsOpen] = useState(false);
   const isOpen = externalIsOpen !== undefined ? externalIsOpen : internalIsOpen;
   const helpdeskContext = useHelpdesk();
@@ -174,7 +176,7 @@ export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: extern
                   )}
                 </span>
                 <span className="font-jetbrains uppercase tracking-wider text-[10px]">
-                  {isAgentOnline ? 'Online' : 'Away'}
+                  {isAgentOnline ? 'Online' : 'Offline'}
                 </span>
               </div>
             </div>
@@ -186,8 +188,8 @@ export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: extern
                 </h3>
                 <p className="text-[11px] text-slate-300">
                   {isAgentOnline 
-                    ? 'Agents are online • Typical reply < 2 mins' 
-                    : 'Agents currently away • Submit an offline ticket'}
+                    ? 'Support is online • Typical reply < 2 mins' 
+                    : 'Support is offline • Submit a helpdesk ticket'}
                 </p>
               </div>
 
@@ -284,12 +286,14 @@ export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: extern
                   initialDepartment={initialDepartment}
                   initialOrganization={initialOrganization}
                   initialLocationId={initialLocationId}
+                  availableDepartments={availableDepartments}
                 />
             ) : (
               <OfflineTicketForm
                 initialDepartment={initialDepartment}
                 initialOrganization={initialOrganization}
                 initialLocationId={initialLocationId}
+                availableDepartments={availableDepartments}
               />
             )}
           </div>
@@ -375,7 +379,7 @@ export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: extern
                         <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
                       )}
                     </span>
-                    <span>{isAgentOnline ? 'Online' : 'Away'}</span>
+                    <span>{isAgentOnline ? 'Online' : 'Offline'}</span>
                   </div>
 
                   <button 
@@ -460,12 +464,14 @@ export default function ChatWidget({ isAgentOnline, isWidgetMode, isOpen: extern
                     initialDepartment={initialDepartment}
                     initialOrganization={initialOrganization}
                     initialLocationId={initialLocationId}
+                    availableDepartments={availableDepartments}
                   />
               ) : (
                 <OfflineTicketForm
                   initialDepartment={initialDepartment}
                   initialOrganization={initialOrganization}
                   initialLocationId={initialLocationId}
+                  availableDepartments={availableDepartments}
                 />
               )}
             </div>
@@ -614,12 +620,14 @@ function LiveChat({
   initialDepartment,
   initialOrganization,
   initialLocationId,
+  availableDepartments,
 }: { 
   agentAvatarUrl?: string; 
   onNewAgentMessage?: (msg: ChatMessage, ticket: Ticket) => void;
   initialDepartment?: string;
   initialOrganization?: string;
   initialLocationId?: string;
+  availableDepartments?: string[];
 }) {
   const { addTicket, addMessageToTicket, updateTicketStatus, tickets, adminEmail, departments, sendChatTranscriptEmail, locations, authToken, agents, addCabinetDoc } = useHelpdesk();
   const [esignDoc, setEsignDoc] = useState<ESignSourceDocument | null>(null);
@@ -1062,36 +1070,104 @@ function LiveChat({
             </div>
           </div>
 
-          {/* Organization Name (Originating Host/URL is auto-captured silently for agents) */}
-          <div>
-            <label className="block text-[10px] font-bold text-slate-700 mb-1 uppercase tracking-wide">
-              Organization Name <span className="text-slate-400 font-normal">(Optional)</span>
-            </label>
-            <input
-              type="text"
-              autoComplete="off"
-              value={preChat.organization}
-              onChange={(e) => setPreChat(prev => ({ ...prev, organization: e.target.value }))}
-              placeholder="Organization name"
-              className="w-full bg-white border border-gray-300 rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
+          {/* Organization Category (selectable when organizations exist, locked if scoped) */}
+          {(() => {
+            const activeOrgs = locations.filter(l => l.isActive !== false);
+            const selectedOrgObj = getOrganizationByNameOrId(locations, preChat.locationId || preChat.organization);
+            const isScopedOrg = Boolean(initialOrganization || initialLocationId);
+            const effectiveDeptNames =
+              availableDepartments && availableDepartments.length > 0
+                ? availableDepartments
+                : selectedOrgObj
+                ? getEnabledOrgDepartmentNames(selectedOrgObj)
+                : departments.map(d => d.name);
+            const deptOptions = effectiveDeptNames.length > 0 ? effectiveDeptNames : ['General Support'];
+            const currentDept = deptOptions.includes(preChat.department) ? preChat.department : deptOptions[0];
 
-          {/* Category / Department Selection */}
-          <div>
-            <label className="block text-[10px] font-extrabold text-slate-900 mb-1 uppercase tracking-wide">
-              Category / Department <span className="text-slate-400 font-normal">(Optional)</span>
-            </label>
-            <select
-              value={preChat.department}
-              onChange={(e) => setPreChat(prev => ({ ...prev, department: e.target.value }))}
-              className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow cursor-pointer font-bold text-slate-800"
-            >
-              {departments.map(d => (
-                <option key={d.id} value={d.name}>{d.name}</option>
-              ))}
-            </select>
-          </div>
+            return (
+              <>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 mb-1 uppercase tracking-wide">
+                    Organization <span className="text-slate-400 font-normal">{isScopedOrg ? '' : '(Category)'}</span>
+                  </label>
+                  {!isScopedOrg && activeOrgs.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <select
+                        value={selectedOrgObj ? selectedOrgObj.id : preChat.organization ? '__custom__' : ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) {
+                            setPreChat(prev => ({ ...prev, locationId: '', organization: '' }));
+                            return;
+                          }
+                          if (val === '__custom__') {
+                            setPreChat(prev => ({ ...prev, locationId: '', organization: prev.organization || '' }));
+                            return;
+                          }
+                          const chosen = activeOrgs.find(l => l.id === val);
+                          if (chosen) {
+                            const nextDepts = getEnabledOrgDepartmentNames(chosen);
+                            const nextDept = nextDepts.includes(chosen.defaultDepartment)
+                              ? chosen.defaultDepartment
+                              : nextDepts[0] || chosen.defaultDepartment || 'General Support';
+                            setPreChat(prev => ({
+                              ...prev,
+                              locationId: chosen.id,
+                              organization: chosen.name,
+                              department: nextDept,
+                            }));
+                          }
+                        }}
+                        className="w-full bg-white border border-gray-300 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        <option value="">Select an organization...</option>
+                        {activeOrgs.map(loc => (
+                          <option key={loc.id} value={loc.id}>{loc.name}</option>
+                        ))}
+                        <option value="__custom__">Other / Not Listed</option>
+                      </select>
+                      {(!selectedOrgObj && preChat.organization !== '') && (
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          value={preChat.organization}
+                          onChange={(e) => setPreChat(prev => ({ ...prev, organization: e.target.value }))}
+                          placeholder="Enter organization name"
+                          className="w-full bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={preChat.organization}
+                      onChange={(e) => setPreChat(prev => ({ ...prev, organization: e.target.value }))}
+                      placeholder="Organization name"
+                      readOnly={isScopedOrg}
+                      className={`w-full border border-gray-300 rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 ${isScopedOrg ? 'bg-slate-100 text-slate-700 font-semibold' : 'bg-white'}`}
+                    />
+                  )}
+                </div>
+
+                {/* Department Selection */}
+                <div>
+                  <label className="block text-[10px] font-extrabold text-slate-900 mb-1 uppercase tracking-wide">
+                    Department <span className="text-slate-400 font-normal">({deptOptions.length} available)</span>
+                  </label>
+                  <select
+                    value={currentDept}
+                    onChange={(e) => setPreChat(prev => ({ ...prev, department: e.target.value }))}
+                    className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow cursor-pointer font-bold text-slate-800"
+                  >
+                    {deptOptions.map(name => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            );
+          })()}
 
           {preChat.department.toLowerCase().includes('notar') && (
             <ClientNotarizationInstructions />
@@ -2159,10 +2235,12 @@ function OfflineTicketForm({
   initialDepartment,
   initialOrganization,
   initialLocationId,
+  availableDepartments,
 }: {
   initialDepartment?: string;
   initialOrganization?: string;
   initialLocationId?: string;
+  availableDepartments?: string[];
 } = {}) {
   const { addTicket, departments, locations, tickets } = useHelpdesk();
   const [submitted, setSubmitted] = useState(false);
@@ -2342,14 +2420,23 @@ function OfflineTicketForm({
         </p>
         {(() => {
           const createdObj = tickets.find(t => t.id === submittedTicketId);
-          if (!createdObj?.accessUrl) return null;
           return (
-            <a
-              href={createdObj.accessUrl}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors"
-            >
-              Open Your Ticket &rarr;
-            </a>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {createdObj?.accessUrl && (
+                <a
+                  href={createdObj.accessUrl}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors"
+                >
+                  Open Your Ticket &rarr;
+                </a>
+              )}
+              <a
+                href={`/check-status?email=${encodeURIComponent(formData.email)}&ticketId=${encodeURIComponent(submittedTicketId)}`}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-bold transition-colors"
+              >
+                Check Status Later
+              </a>
+            </div>
           );
         })()}
         {formData.department.toLowerCase().includes('notar') && (
@@ -2397,21 +2484,60 @@ function OfflineTicketForm({
                 placeholder="Full name"
               />
             </div>
-            <div>
-              <label htmlFor="organization" className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wide">
-                Organization <span className="text-slate-400 font-normal">(Added to Subject)</span>
-              </label>
-              <input
-                type="text"
-                id="organization"
-                name="organization"
-                autoComplete="off"
-                value={formData.organization}
-                onChange={handleChange}
-                className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2.5 text-[15px] focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
-                placeholder="Organization name"
-              />
-            </div>
+            {(() => {
+              const activeOrgs = locations.filter(l => l.isActive !== false);
+              const selectedOrgObj = getOrganizationByNameOrId(locations, formData.locationId || formData.organization);
+              const isScopedOrg = Boolean(initialOrganization || initialLocationId);
+              return (
+                <div>
+                  <label htmlFor="organization" className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wide">
+                    Organization <span className="text-slate-400 font-normal">{isScopedOrg ? '' : '(Category)'}</span>
+                  </label>
+                  {!isScopedOrg && activeOrgs.length > 0 ? (
+                    <select
+                      id="organization"
+                      value={selectedOrgObj ? selectedOrgObj.id : ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const chosen = activeOrgs.find(l => l.id === val);
+                        if (chosen) {
+                          const nextDepts = getEnabledOrgDepartmentNames(chosen);
+                          const nextDept = nextDepts.includes(chosen.defaultDepartment)
+                            ? chosen.defaultDepartment
+                            : nextDepts[0] || chosen.defaultDepartment || 'General Support';
+                          setFormData(prev => ({
+                            ...prev,
+                            locationId: chosen.id,
+                            organization: chosen.name,
+                            department: nextDept,
+                          }));
+                        } else {
+                          setFormData(prev => ({ ...prev, locationId: '', organization: '' }));
+                        }
+                      }}
+                      className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2.5 text-[15px] focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow cursor-pointer font-semibold text-slate-800"
+                    >
+                      <option value="">Select organization...</option>
+                      {activeOrgs.map(loc => (
+                        <option key={loc.id} value={loc.id}>{loc.name}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      id="organization"
+                      name="organization"
+                      autoComplete="off"
+                      readOnly={isScopedOrg}
+                      value={formData.organization}
+                      onChange={handleChange}
+                      className={`w-full border border-gray-300 rounded-lg px-3 py-2.5 text-[15px] focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow ${isScopedOrg ? 'bg-slate-100 text-slate-700 font-semibold' : 'bg-white'}`}
+                      placeholder="Organization name"
+                    />
+                  )}
+                </div>
+              );
+            })()}
           </div>
           
           <div className="grid grid-cols-2 gap-4">
@@ -2432,22 +2558,35 @@ function OfflineTicketForm({
               />
             </div>
 
-            <div>
-              <label htmlFor="department" className="block text-xs font-extrabold text-slate-900 mb-1.5 uppercase tracking-wide">
-                Category / Department <span className="text-slate-400 font-normal">(Optional)</span>
-              </label>
-              <select
-                id="department"
-                name="department"
-                value={formData.department}
-                onChange={handleChange}
-                className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2.5 text-[15px] focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow cursor-pointer font-bold text-slate-800"
-              >
-                {departments.map(d => (
-                  <option key={d.id} value={d.name}>{d.name}</option>
-                ))}
-              </select>
-            </div>
+            {(() => {
+              const selectedOrgObj = getOrganizationByNameOrId(locations, formData.locationId || formData.organization);
+              const effectiveDeptNames =
+                availableDepartments && availableDepartments.length > 0
+                  ? availableDepartments
+                  : selectedOrgObj
+                  ? getEnabledOrgDepartmentNames(selectedOrgObj)
+                  : departments.map(d => d.name);
+              const deptOptions = effectiveDeptNames.length > 0 ? effectiveDeptNames : ['General Support'];
+              const currentDept = deptOptions.includes(formData.department) ? formData.department : deptOptions[0];
+              return (
+                <div>
+                  <label htmlFor="department" className="block text-xs font-extrabold text-slate-900 mb-1.5 uppercase tracking-wide">
+                    Department <span className="text-slate-400 font-normal">({deptOptions.length})</span>
+                  </label>
+                  <select
+                    id="department"
+                    name="department"
+                    value={currentDept}
+                    onChange={handleChange}
+                    className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2.5 text-[15px] focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow cursor-pointer font-bold text-slate-800"
+                  >
+                    {deptOptions.map(name => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })()}
           </div>
 
           {formData.department.toLowerCase().includes('notar') && (

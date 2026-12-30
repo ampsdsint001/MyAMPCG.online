@@ -65,6 +65,7 @@ export default function LocationsBriefsPanel() {
           landingWelcomeTitle: l.landingWelcomeTitle,
           landingIntro: l.landingIntro,
           landingInstructions: l.landingInstructions,
+          departments: l.departments,
         })),
       }),
     })
@@ -96,6 +97,7 @@ export default function LocationsBriefsPanel() {
           landingWelcomeTitle: loc.landingWelcomeTitle,
           landingIntro: loc.landingIntro,
           landingInstructions: loc.landingInstructions,
+          departments: loc.departments,
         }),
       });
       const data = await res.json();

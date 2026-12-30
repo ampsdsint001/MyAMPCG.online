@@ -4,9 +4,11 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Folder,
   Image as ImageIcon,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Upload,
   X,
@@ -15,9 +17,14 @@ import {
   DepartmentConfig,
   LocationConfig,
   LocationCustomResponse,
+  OrganizationDepartment,
   PortalLandingLink,
 } from '../types';
 import { resizeImageToDataUrl } from '../utils/esignPdf';
+import {
+  createDefaultOrgDepartments,
+  getEffectiveOrgDepartments,
+} from '../utils/orgDepartments';
 
 interface OrganizationEditorModalProps {
   isOpen: boolean;
@@ -25,6 +32,7 @@ interface OrganizationEditorModalProps {
   editingLocation: LocationConfig | null;
   departments: DepartmentConfig[];
   portalLink?: PortalLandingLink | null;
+  isAgentOnline?: boolean;
   onSave: (payload: Omit<LocationConfig, 'id'>, existingId?: string) => void;
   onRotateLink?: (loc: LocationConfig) => void;
 }
@@ -46,6 +54,7 @@ function buildEmptyForm(defaultDepartmentName: string): Omit<LocationConfig, 'id
     slaTargetHours: 4,
     customProcedures: '',
     customResponses: [],
+    departments: createDefaultOrgDepartments(),
     briefFrequency: 'weekly',
     customBriefDays: 7,
     landingWelcomeTitle: '',
@@ -60,6 +69,7 @@ export function OrganizationEditorModal({
   editingLocation,
   departments,
   portalLink,
+  isAgentOnline = true,
   onSave,
   onRotateLink,
 }: OrganizationEditorModalProps) {
@@ -71,6 +81,10 @@ export function OrganizationEditorModal({
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [newTplTitle, setNewTplTitle] = useState('');
   const [newTplContent, setNewTplContent] = useState('');
+  const [newDeptName, setNewDeptName] = useState('');
+  const [newDeptDesc, setNewDeptDesc] = useState('');
+  const [newDeptEmail, setNewDeptEmail] = useState('');
+  const [previewOnline, setPreviewOnline] = useState<boolean>(isAgentOnline);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -79,12 +93,17 @@ export function OrganizationEditorModal({
     setError(null);
     setNewTplTitle('');
     setNewTplContent('');
+    setNewDeptName('');
+    setNewDeptDesc('');
+    setNewDeptEmail('');
+    setPreviewOnline(isAgentOnline);
     setCopiedUrl(false);
     if (editingLocation) {
       const { id: _id, ...rest } = editingLocation;
       setForm({
         ...buildEmptyForm(defaultDeptName),
         ...rest,
+        departments: getEffectiveOrgDepartments(editingLocation),
         customResponses: Array.isArray(rest.customResponses)
           ? rest.customResponses.map((r) => ({ ...r }))
           : [],
@@ -92,7 +111,7 @@ export function OrganizationEditorModal({
     } else {
       setForm(buildEmptyForm(defaultDeptName));
     }
-  }, [isOpen, editingLocation, defaultDeptName]);
+  }, [isOpen, editingLocation, defaultDeptName, isAgentOnline]);
 
   if (!isOpen) return null;
 
@@ -149,6 +168,63 @@ export function OrganizationEditorModal({
     }));
   };
 
+  const orgDepartments = form.departments || [];
+  const enabledOrgDepartments = orgDepartments.filter((d) => d.isEnabled !== false && d.name.trim());
+
+  const handleToggleDepartment = (id: string) => {
+    setForm((prev) => ({
+      ...prev,
+      departments: (prev.departments || []).map((d) =>
+        d.id === id ? { ...d, isEnabled: !d.isEnabled } : d
+      ),
+    }));
+  };
+
+  const handleUpdateDepartment = (
+    id: string,
+    patch: Partial<Pick<OrganizationDepartment, 'name' | 'description' | 'email'>>
+  ) => {
+    setForm((prev) => ({
+      ...prev,
+      departments: (prev.departments || []).map((d) => (d.id === id ? { ...d, ...patch } : d)),
+    }));
+  };
+
+  const handleAddDepartment = () => {
+    const cleanName = newDeptName.trim();
+    if (!cleanName) return;
+    const item: OrganizationDepartment = {
+      id: `dept-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      description: newDeptDesc.trim() || undefined,
+      email: newDeptEmail.trim() || undefined,
+      isEnabled: true,
+      isStandard: false,
+    };
+    setForm((prev) => ({
+      ...prev,
+      departments: [...(prev.departments || []), item],
+    }));
+    setNewDeptName('');
+    setNewDeptDesc('');
+    setNewDeptEmail('');
+  };
+
+  const handleRemoveDepartment = (id: string) => {
+    setForm((prev) => ({
+      ...prev,
+      departments: (prev.departments || []).filter((d) => d.id !== id),
+    }));
+  };
+
+  const handleResetStandardDepartments = () => {
+    setForm((prev) => ({
+      ...prev,
+      departments: createDefaultOrgDepartments(),
+      defaultDepartment: 'General Support',
+    }));
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = form.name.trim();
@@ -165,11 +241,29 @@ export function OrganizationEditorModal({
         .toUpperCase() ||
       'ORG';
 
+    const cleanedDepartments: OrganizationDepartment[] = (form.departments || [])
+      .map((d) => ({
+        ...d,
+        name: d.name.trim(),
+        description: d.description?.trim() || undefined,
+        email: d.email?.trim() || undefined,
+        isEnabled: d.isEnabled !== false,
+      }))
+      .filter((d) => d.name.length > 0);
+
+    const enabledNames = cleanedDepartments.filter((d) => d.isEnabled).map((d) => d.name);
+    const resolvedDefaultDept =
+      enabledNames.includes(form.defaultDepartment)
+        ? form.defaultDepartment
+        : enabledNames[0] || form.defaultDepartment || 'General Support';
+
     onSave(
       {
         ...form,
         name: cleanName,
         code: autoCode,
+        defaultDepartment: resolvedDefaultDept,
+        departments: cleanedDepartments,
         sourceDomain: form.sourceDomain?.trim() || undefined,
         contactPerson: form.contactPerson.trim(),
         contactEmail: form.contactEmail.trim(),
@@ -406,6 +500,228 @@ export function OrganizationEditorModal({
                 className="mt-1 w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </label>
+
+            {/* Live Welcome Message Preview with Online / Offline toggle */}
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                  Landing Page Welcome Preview
+                </span>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[10px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOnline(true)}
+                    className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                      previewOnline
+                        ? 'bg-emerald-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Online
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOnline(false)}
+                    className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                      !previewOnline
+                        ? 'bg-amber-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Offline
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-bold text-slate-900">
+                    {form.landingWelcomeTitle?.trim() ||
+                      `Welcome to ${form.name.trim() || 'Your Organization'}`}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide ${
+                      previewOnline
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : 'bg-amber-100 text-amber-900 border border-amber-300'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        previewOnline ? 'bg-emerald-600' : 'bg-amber-600'
+                      }`}
+                    />
+                    {previewOnline ? 'Online' : 'Offline'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line">
+                  {form.landingIntro?.trim() ||
+                    "We're glad you're here. Start a live conversation or send us a message and our team will personally take care of you."}
+                </p>
+                <p
+                  className={`text-[11px] font-semibold ${
+                    previewOnline ? 'text-emerald-700' : 'text-amber-800'
+                  }`}
+                >
+                  {previewOnline
+                    ? 'Support is currently online — live chat and ticket submission are open.'
+                    : 'Support is currently offline — please submit a helpdesk ticket and our team will follow up.'}
+                </p>
+                {enabledOrgDepartments.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {enabledOrgDepartments.map((d) => (
+                      <span
+                        key={d.id}
+                        className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700"
+                      >
+                        {d.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Organization Departments (Standard & Custom — editable and toggleable ON/OFF) */}
+          <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                  <Folder className="w-3.5 h-3.5 text-blue-600" />
+                  Departments ({enabledOrgDepartments.length} active of {orgDepartments.length})
+                </h3>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Toggle standard or custom departments ON/OFF and customize their names, descriptions, or routing emails for this organization.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetStandardDepartments}
+                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                title="Restore the default standard departments"
+              >
+                <RotateCcw className="w-3 h-3" /> Reset to Standard
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {orgDepartments.map((dept) => {
+                const isOn = dept.isEnabled !== false;
+                return (
+                  <div
+                    key={dept.id}
+                    className={`rounded-xl border p-3 transition-colors space-y-2 ${
+                      isOn
+                        ? 'bg-white border-slate-200'
+                        : 'bg-slate-100/80 border-slate-200 opacity-75'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDepartment(dept.id)}
+                          aria-pressed={isOn}
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wide shrink-0 cursor-pointer transition-colors ${
+                            isOn
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              : 'bg-slate-300 hover:bg-slate-400 text-slate-800'
+                          }`}
+                        >
+                          {isOn ? 'ON' : 'OFF'}
+                        </button>
+                        <input
+                          type="text"
+                          value={dept.name}
+                          onChange={(e) =>
+                            handleUpdateDepartment(dept.id, { name: e.target.value })
+                          }
+                          placeholder="Department name"
+                          className="min-w-0 flex-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <span
+                          className={`text-[9px] font-extrabold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ${
+                            dept.isStandard
+                              ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                              : 'bg-violet-50 text-violet-700 border border-violet-200'
+                          }`}
+                        >
+                          {dept.isStandard ? 'Standard' : 'Custom'}
+                        </span>
+                      </div>
+                      {!dept.isStandard && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDepartment(dept.id)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                          title="Delete custom department"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={dept.description || ''}
+                        onChange={(e) =>
+                          handleUpdateDepartment(dept.id, { description: e.target.value })
+                        }
+                        placeholder="Short description shown to visitors (optional)"
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-[11px] text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <input
+                        type="email"
+                        value={dept.email || ''}
+                        onChange={(e) =>
+                          handleUpdateDepartment(dept.id, { email: e.target.value })
+                        }
+                        placeholder="Department routing email (optional)"
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-[11px] text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="p-3 rounded-xl border border-dashed border-slate-300 bg-white/80 space-y-2">
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                Add Custom Department
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={newDeptName}
+                  onChange={(e) => setNewDeptName(e.target.value)}
+                  placeholder="Department name"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <input
+                  type="text"
+                  value={newDeptDesc}
+                  onChange={(e) => setNewDeptDesc(e.target.value)}
+                  placeholder="Description (optional)"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <input
+                  type="email"
+                  value={newDeptEmail}
+                  onChange={(e) => setNewDeptEmail(e.target.value)}
+                  placeholder="Routing email (optional)"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleAddDepartment}
+                disabled={!newDeptName.trim()}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Department
+              </button>
+            </div>
           </section>
 
           {/* Support & SLA */}
@@ -423,16 +739,22 @@ export function OrganizationEditorModal({
                   }
                   className="mt-1 w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
-                  {departments.length === 0 && (
+                  {enabledOrgDepartments.length === 0 && departments.length === 0 && (
                     <option value="General Support">General Support</option>
                   )}
-                  {departments.map((d) => (
+                  {(enabledOrgDepartments.length > 0
+                    ? enabledOrgDepartments
+                    : departments
+                  ).map((d) => (
                     <option key={d.id} value={d.name}>
                       {d.name}
                     </option>
                   ))}
                   {form.defaultDepartment &&
-                    !departments.some((d) => d.name === form.defaultDepartment) && (
+                    !(enabledOrgDepartments.length > 0
+                      ? enabledOrgDepartments
+                      : departments
+                    ).some((d) => d.name === form.defaultDepartment) && (
                       <option value={form.defaultDepartment}>{form.defaultDepartment}</option>
                     )}
                 </select>

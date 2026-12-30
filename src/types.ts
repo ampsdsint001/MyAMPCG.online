@@ -102,6 +102,15 @@ export interface LocationCustomResponse {
   content: string;
 }
 
+export interface OrganizationDepartment {
+  id: string;
+  name: string;
+  description?: string;
+  email?: string;
+  isEnabled: boolean;
+  isStandard?: boolean;
+}
+
 export interface LocationConfig {
   id: string;
   code: string;
@@ -119,6 +128,7 @@ export interface LocationConfig {
   slaTargetHours?: number;
   customProcedures: string;
   customResponses: LocationCustomResponse[];
+  departments?: OrganizationDepartment[];
   briefFrequency: 'daily' | 'weekly' | 'custom';
   customBriefDays?: number;
   lastBriefGeneratedAt?: string;
@@ -224,6 +234,7 @@ export interface PortalLandingLink {
   landingWelcomeTitle?: string;
   landingIntro?: string;
   landingInstructions?: string;
+  departments?: OrganizationDepartment[];
   createdAt: string;
   updatedAt: string;
 }

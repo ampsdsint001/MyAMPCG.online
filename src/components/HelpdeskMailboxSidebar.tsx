@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { DepartmentConfig, LocationConfig, PortalLandingLink } from '../types';
+import { getEnabledOrgDepartments } from '../utils/orgDepartments';
 
 export type MailboxCategoryKey =
   | 'all'
@@ -367,26 +368,52 @@ export function HelpdeskMailboxSidebar({
           </div>
 
           {locations.length > 0 && (
-            <div className="relative px-1 mb-1.5">
-              <Search className="w-3 h-3 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={orgSearch}
-                onChange={(e) => setOrgSearch(e.target.value)}
-                placeholder="Search organizations..."
-                aria-label="Search organizations"
-                className="w-full pl-7 pr-6 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              {orgSearch && (
-                <button
-                  type="button"
-                  onClick={() => setOrgSearch('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  aria-label="Clear organization search"
+            <div className="px-1 mb-1.5 space-y-1.5">
+              <label className="block">
+                <span className="sr-only">Select organization category</span>
+                <select
+                  value={selectedCategory.startsWith('org:') ? selectedCategory : 'all'}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (nextVal === 'all') {
+                      onSelectCategory('all');
+                    } else {
+                      onSelectCategory(nextVal as MailboxCategoryKey);
+                    }
+                  }}
+                  aria-label="Organization category"
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                 >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
+                  <option value="all">All Organizations (Category)</option>
+                  {locations.map((loc) => (
+                    <option key={loc.id} value={`org:${loc.id}`}>
+                      {loc.name} ({getEnabledOrgDepartments(loc).length} depts)
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="relative">
+                <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={orgSearch}
+                  onChange={(e) => setOrgSearch(e.target.value)}
+                  placeholder="Search organizations..."
+                  aria-label="Search organizations"
+                  className="w-full pl-7 pr-6 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                {orgSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setOrgSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Clear organization search"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -421,7 +448,7 @@ export function HelpdeskMailboxSidebar({
                         ? 'bg-slate-900 text-white font-bold shadow-xs'
                         : 'text-slate-700 hover:bg-slate-200/70'
                     }`}
-                    title={loc.name}
+                    title={`${loc.name} · ${getEnabledOrgDepartments(loc).length} active departments`}
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
                       {loc.logoUrl ? (

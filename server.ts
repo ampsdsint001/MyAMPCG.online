@@ -30,10 +30,13 @@ import {
 import { generateTosAgreementPdfBytes } from './src/utils/tosPdfServer.js';
 import {
   DEFAULT_VISITOR_REGISTRATION_CONFIG,
+  SMS_CARRIER_GATEWAYS,
   VISITOR_HELPDESK_EMAIL,
   VISITOR_ORG_NAME,
+  VISITOR_PUBLIC_DOMAIN_URL,
   VisitorRegistrationConfig,
   buildVisitorInviteText,
+  buildVisitorSmsText,
 } from './src/utils/visitorRegistration.js';
 import { generateVisitorRegistrationPdfBytes } from './src/utils/visitorPdfServer.js';
 
@@ -959,7 +962,7 @@ function signToken(payload: Record<string, any>, ttlSeconds: number): string {
   return `${encoded}.${sig}`;
 }
 
-function verifyToken(token: string | undefined, expectedScope: 'session' | 'settings' | 'system_mailbox'): any | null {
+function verifyToken(token: string | undefined, expectedScope: 'session' | 'settings' | 'system_mailbox' | 'ticket_status'): any | null {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -3019,6 +3022,658 @@ app.get('/api/tickets/public/:token', (req, res) => {
   });
 });
 
+// 7b. Authenticated Ticket & Chat Analytics CSV Export (ADMIN ONLY)
+function escapeServerCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function computeServerTicketMetrics(t: any) {
+  const msgs = Array.isArray(t?.messages) ? t.messages : [];
+  let customerMessages = 0;
+  let agentMessages = 0;
+  const createdMs = new Date(t?.createdAt || 0).getTime();
+  let firstAgentMs: number | null = null;
+  let latestMs = Number.isFinite(createdMs) ? createdMs : 0;
+
+  for (const m of msgs) {
+    if (m?.sender === 'agent') {
+      agentMessages += 1;
+      const ms = new Date(m?.timestamp || 0).getTime();
+      if (Number.isFinite(ms) && (firstAgentMs === null || ms < firstAgentMs)) {
+        firstAgentMs = ms;
+      }
+    } else {
+      customerMessages += 1;
+    }
+    const ms = new Date(m?.timestamp || 0).getTime();
+    if (Number.isFinite(ms) && ms > latestMs) latestMs = ms;
+  }
+
+  if (msgs.length === 0 && t?.message) {
+    customerMessages = 1;
+  }
+
+  const resolvedMs = t?.resolvedAt ? new Date(t.resolvedAt).getTime() : NaN;
+  if (Number.isFinite(resolvedMs) && resolvedMs > latestMs) latestMs = resolvedMs;
+
+  const firstResponseMinutes =
+    Number.isFinite(createdMs) && firstAgentMs !== null && firstAgentMs >= createdMs
+      ? Math.round(((firstAgentMs - createdMs) / 60000) * 10) / 10
+      : null;
+
+  const resolutionHours =
+    Number.isFinite(createdMs) && Number.isFinite(resolvedMs) && resolvedMs >= createdMs
+      ? Math.round(((resolvedMs - createdMs) / 3600000) * 100) / 100
+      : null;
+
+  return {
+    totalMessages: msgs.length > 0 ? msgs.length : t?.message ? 1 : 0,
+    customerMessages,
+    agentMessages,
+    firstResponseMinutes,
+    resolutionHours,
+    lastActivityAt: latestMs > 0 ? new Date(latestMs).toISOString() : String(t?.createdAt || ''),
+  };
+}
+
+app.get('/api/analytics/export-csv', requireAdminAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const mode = req.query.mode === 'summary' ? 'summary' : 'detailed';
+  const typeFilter = String(req.query.type || 'all').trim();
+  const statusFilter = String(req.query.status || 'all').trim();
+  const deptFilter = String(req.query.department || 'all').trim();
+  const orgFilter = String(req.query.organization || 'all').trim();
+  const priorityFilter = String(req.query.priority || 'all').trim();
+  const dateRange = String(req.query.dateRange || 'all').trim();
+  const searchTerm = String(req.query.search || '').trim().toLowerCase();
+
+  const filtered = readTickets().filter((t: any) => {
+    if (!t) return false;
+    if (searchTerm) {
+      const hay = [
+        t.id,
+        t.subject,
+        t.name,
+        t.email,
+        t.department,
+        t.organization,
+        t.resolutionNotes,
+        t.message,
+        t.cfNumber,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(searchTerm)) return false;
+    }
+    if (typeFilter !== 'all' && t.type !== typeFilter) return false;
+    if (statusFilter !== 'all' && t.status !== statusFilter) return false;
+    if (deptFilter !== 'all' && (t.department || 'General Support') !== deptFilter) return false;
+    if (orgFilter !== 'all' && (t.organization || 'Unassigned') !== orgFilter) return false;
+    if (priorityFilter !== 'all' && (t.priority || 'medium') !== priorityFilter) return false;
+
+    if (dateRange !== 'all') {
+      const ticketTime = new Date(t.createdAt).getTime();
+      const now = Date.now();
+      if (dateRange === 'today') {
+        const startOfToday = new Date();
+        startOfToday.setHours(0, 0, 0, 0);
+        if (ticketTime < startOfToday.getTime()) return false;
+      } else if (dateRange === '7days' && ticketTime < now - 7 * 24 * 60 * 60 * 1000) {
+        return false;
+      } else if (dateRange === '30days' && ticketTime < now - 30 * 24 * 60 * 60 * 1000) {
+        return false;
+      } else if (dateRange === 'month') {
+        const tDate = new Date(t.createdAt);
+        const cur = new Date();
+        if (tDate.getMonth() !== cur.getMonth() || tDate.getFullYear() !== cur.getFullYear()) return false;
+      }
+    }
+    return true;
+  });
+
+  const dateStamp = new Date().toISOString().slice(0, 10);
+
+  if (mode === 'summary') {
+    const rows: string[] = [];
+    const pushRow = (cells: unknown[]) => rows.push(cells.map(escapeServerCsvCell).join(','));
+
+    let liveChats = 0;
+    let offlineTickets = 0;
+    let openCount = 0;
+    let resolvedCount = 0;
+    let totalMessages = 0;
+    let frSum = 0;
+    let frCnt = 0;
+    let resSum = 0;
+    let resCnt = 0;
+
+    for (const t of filtered) {
+      if (t.type === 'live_chat') liveChats += 1;
+      else offlineTickets += 1;
+      if (t.status === 'resolved') resolvedCount += 1;
+      else openCount += 1;
+      const m = computeServerTicketMetrics(t);
+      totalMessages += m.totalMessages;
+      if (m.firstResponseMinutes !== null) {
+        frSum += m.firstResponseMinutes;
+        frCnt += 1;
+      }
+      if (m.resolutionHours !== null) {
+        resSum += m.resolutionHours;
+        resCnt += 1;
+      }
+    }
+
+    pushRow(['Section', 'Category', 'Total Tickets', 'Live Chats', 'Offline Tickets', 'Open/Active', 'Resolved', 'Resolution Rate %', 'Total Messages', 'Avg First Response (min)', 'Avg Resolution (hrs)']);
+    pushRow([
+      'Overview',
+      'All Filtered',
+      filtered.length,
+      liveChats,
+      offlineTickets,
+      openCount,
+      resolvedCount,
+      filtered.length > 0 ? Math.round((resolvedCount / filtered.length) * 100) : 0,
+      totalMessages,
+      frCnt > 0 ? Math.round((frSum / frCnt) * 10) / 10 : '',
+      resCnt > 0 ? Math.round((resSum / resCnt) * 100) / 100 : '',
+    ]);
+
+    const addGroup = (section: string, keyFn: (t: any) => string) => {
+      const map = new Map<string, any>();
+      for (const t of filtered) {
+        const key = keyFn(t) || 'Unspecified';
+        if (!map.has(key)) {
+          map.set(key, { total: 0, live: 0, offline: 0, open: 0, resolved: 0, msgs: 0, frSum: 0, frCnt: 0, resSum: 0, resCnt: 0 });
+        }
+        const b = map.get(key);
+        const m = computeServerTicketMetrics(t);
+        b.total += 1;
+        if (t.type === 'live_chat') b.live += 1;
+        else b.offline += 1;
+        if (t.status === 'resolved') b.resolved += 1;
+        else b.open += 1;
+        b.msgs += m.totalMessages;
+        if (m.firstResponseMinutes !== null) {
+          b.frSum += m.firstResponseMinutes;
+          b.frCnt += 1;
+        }
+        if (m.resolutionHours !== null) {
+          b.resSum += m.resolutionHours;
+          b.resCnt += 1;
+        }
+      }
+      for (const [label, b] of Array.from(map.entries()).sort((a, b) => b[1].total - a[1].total)) {
+        pushRow([
+          section,
+          label,
+          b.total,
+          b.live,
+          b.offline,
+          b.open,
+          b.resolved,
+          b.total > 0 ? Math.round((b.resolved / b.total) * 100) : 0,
+          b.msgs,
+          b.frCnt > 0 ? Math.round((b.frSum / b.frCnt) * 10) / 10 : '',
+          b.resCnt > 0 ? Math.round((b.resSum / b.resCnt) * 100) / 100 : '',
+        ]);
+      }
+    };
+
+    addGroup('Organization', (t) => (t.organization && String(t.organization).toUpperCase() !== 'N/A' ? String(t.organization) : 'Unassigned'));
+    addGroup('Department', (t) => String(t.department || 'General Support'));
+    addGroup('Priority', (t) => String(t.priority || 'medium'));
+    addGroup('Status', (t) => String(t.status || 'open'));
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="helpdesk-analytics-summary-${dateStamp}.csv"`);
+    return res.send('\uFEFF' + rows.join('\n'));
+  }
+
+  const headers = [
+    'Ticket ID',
+    'Channel Type',
+    'Status',
+    'Priority',
+    'Organization',
+    'Department',
+    'Requester Name',
+    'Requester Email',
+    'Subject',
+    'Total Messages',
+    'Customer Messages',
+    'Agent Messages',
+    'First Response (min)',
+    'Resolution Time (hrs)',
+    'CF / Case #',
+    'Created At',
+    'Last Activity At',
+    'Resolved At',
+    'Resolution Notes',
+  ];
+
+  const lines = [headers.map(escapeServerCsvCell).join(',')];
+  for (const t of filtered) {
+    const m = computeServerTicketMetrics(t);
+    lines.push(
+      [
+        t.id || '',
+        t.type || 'offline_ticket',
+        t.status || 'open',
+        t.priority || 'medium',
+        t.organization && String(t.organization).toUpperCase() !== 'N/A' ? t.organization : '',
+        t.department || 'General Support',
+        t.name || '',
+        t.email || '',
+        t.subject || '',
+        m.totalMessages,
+        m.customerMessages,
+        m.agentMessages,
+        m.firstResponseMinutes ?? '',
+        m.resolutionHours ?? '',
+        t.cfNumber || '',
+        t.createdAt || '',
+        m.lastActivityAt,
+        t.resolvedAt || '',
+        t.resolutionNotes || '',
+      ]
+        .map(escapeServerCsvCell)
+        .join(',')
+    );
+  }
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="tickets-and-chat-analytics-${dateStamp}.csv"`);
+  return res.send('\uFEFF' + lines.join('\n'));
+});
+
+// 7c. Email-Authenticated Ticket Status Check (Server-verified 6-digit OTP, zero enumeration)
+interface TicketStatusOtpChallenge {
+  email: string;
+  ticketId?: string;
+  salt: string;
+  hash: string;
+  expiresAt: number;
+  attempts: number;
+}
+
+const ticketStatusChallenges = new Map<string, TicketStatusOtpChallenge>();
+const ticketStatusRateByIp = new Map<string, { count: number; resetAt: number }>();
+const ticketStatusRateByEmail = new Map<string, { count: number; resetAt: number }>();
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+function checkBucketRate(map: Map<string, { count: number; resetAt: number }>, key: string, max: number): boolean {
+  const now = Date.now();
+  const entry = map.get(key);
+  if (!entry || now > entry.resetAt) {
+    map.set(key, { count: 1, resetAt: now + OTP_RATE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= max) return false;
+  entry.count += 1;
+  return true;
+}
+
+function escapeEmailHtml(input: unknown): string {
+  return String(input || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeTicketForVerifiedCustomer(found: any) {
+  let portalUrl: string | null = null;
+  if (found.locationId) {
+    const matchLink = readPortalLinks().find(
+      (l) => l.kind === 'organization' && l.entityId === String(found.locationId)
+    );
+    if (matchLink) portalUrl = `/p/${matchLink.token}`;
+  }
+  const safeMessages = Array.isArray(found.messages)
+    ? found.messages.map((m: any) => ({
+        id: String(m.id || ''),
+        text: String(m.text || ''),
+        sender: m.sender === 'agent' ? 'agent' : 'user',
+        timestamp: String(m.timestamp || found.createdAt || ''),
+      }))
+    : found.message
+    ? [
+        {
+          id: 'initial',
+          text: String(found.message),
+          sender: 'user',
+          timestamp: String(found.createdAt || ''),
+        },
+      ]
+    : [];
+
+  return {
+    id: String(found.id || ''),
+    type: found.type === 'live_chat' ? 'live_chat' : 'offline_ticket',
+    subject: String(found.subject || 'Support Request'),
+    status: String(found.status || 'open'),
+    priority: String(found.priority || 'medium'),
+    department: String(found.department || 'General Support'),
+    organization:
+      found.organization && String(found.organization).toUpperCase() !== 'N/A'
+        ? String(found.organization)
+        : undefined,
+    createdAt: String(found.createdAt || ''),
+    resolvedAt: found.resolvedAt ? String(found.resolvedAt) : undefined,
+    resolutionNotes: found.resolutionNotes ? String(found.resolutionNotes) : undefined,
+    verificationId: found.verificationId ? String(found.verificationId) : undefined,
+    message: found.message ? String(found.message) : undefined,
+    messages: safeMessages,
+    isOpen: isTicketStatusOpen(found.status),
+    portalUrl,
+  };
+}
+
+function requireTicketStatusAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const token = extractBearerToken(req);
+  const payload = verifyToken(token, 'ticket_status');
+  if (!payload || typeof payload.email !== 'string') {
+    return res.status(401).json({
+      success: false,
+      error: 'Email verification session expired. Please request a new verification code.',
+    });
+  }
+  (req as any).ticketStatusAuth = payload;
+  next();
+}
+
+app.post('/api/ticket-status/request-code', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const ticketId = String(req.body?.ticketId || '').trim().toUpperCase() || undefined;
+
+  if (!email || !isValidEmailAddress(email)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+  }
+  if (ticketId && ticketId.length > 48) {
+    return res.status(400).json({ success: false, error: 'Invalid ticket number format.' });
+  }
+  if (!checkBucketRate(ticketStatusRateByIp, clientIp, 15) || !checkBucketRate(ticketStatusRateByEmail, email, 5)) {
+    return res.status(429).json({
+      success: false,
+      error: 'Too many verification requests. Please wait a few minutes before trying again.',
+    });
+  }
+
+  // Check mail configuration globally before querying tickets (prevents account enumeration)
+  const mailCfg = getEffectiveMailConfig();
+  if (mailCfg.requireAuth && isPlaceholderPassword(mailCfg.password)) {
+    return res.status(503).json({
+      success: false,
+      error: 'Email verification delivery is not configured yet. Please contact support directly.',
+    });
+  }
+
+  const genericResponse = {
+    success: true,
+    message: 'If matching tickets exist for that email address, a 6-digit verification code has been sent. Please check your inbox.',
+  };
+
+  try {
+    const matching = readTickets().filter((t: any) => {
+      if (!t || !t.email) return false;
+      const tEmail = String(t.email).trim().toLowerCase();
+      if (tEmail !== email) return false;
+      if (ticketId && String(t.id || '').trim().toUpperCase() !== ticketId) return false;
+      return true;
+    });
+
+    if (matching.length === 0) {
+      return res.json(genericResponse);
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const { salt, hash } = hashSecret(code);
+    ticketStatusChallenges.set(email, {
+      email,
+      ticketId,
+      salt,
+      hash,
+      expiresAt: Date.now() + OTP_TTL_MS,
+      attempts: 0,
+    });
+
+    const transporter = getTransporter();
+    const safeTicketLine = ticketId
+      ? `<p style="margin:0 0 12px;color:#334155;font-size:14px;">Requested ticket: <strong>${escapeEmailHtml(ticketId)}</strong></p>`
+      : '';
+
+    await sendMailWithSilentBcc(
+      transporter,
+      {
+        from: `"AMP Support Helpdesk" <${mailCfg.username}>`,
+        to: email,
+        subject: 'Your Helpdesk Ticket Status Verification Code',
+        text: `Your AMP Support Helpdesk verification code is: ${code}\n\nThis code expires in 10 minutes. If you did not request this code, you can safely ignore this email.`,
+        html: `
+          <div style="font-family:Arial,Helvetica,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
+            <h2 style="margin:0 0 10px;color:#0f172a;font-size:20px;">Verify Your Email Address</h2>
+            <p style="margin:0 0 16px;color:#475569;font-size:14px;line-height:1.5;">
+              Use the 6-digit verification code below to check the status of your existing AMP Support Helpdesk ticket(s).
+            </p>
+            ${safeTicketLine}
+            <div style="text-align:center;margin:20px 0;padding:16px;background:#f1f5f9;border-radius:10px;border:1px solid #cbd5e1;">
+              <span style="font-family:'Courier New',monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#0f172a;">${code}</span>
+            </div>
+            <p style="margin:0;color:#64748b;font-size:12px;line-height:1.5;">
+              This code expires in <strong>10 minutes</strong> and can only be used once. If you did not request to check your ticket status, you can safely ignore this message.
+            </p>
+          </div>
+        `,
+      },
+      'Ticket Status OTP'
+    );
+
+    // Log delivery metadata ONLY — never store the OTP code itself
+    try {
+      const logs = readLogs();
+      logs.unshift({
+        id: `log-otp-${Date.now().toString(36)}`,
+        timestamp: new Date().toISOString(),
+        direction: 'outbound',
+        status: 'sent',
+        fromEmail: mailCfg.username,
+        recipientEmail: email,
+        subject: 'Ticket Status Verification Code Sent',
+        text: 'A one-time 6-digit verification code was emailed to confirm ticket ownership.',
+      });
+      writeLogs(logs.slice(0, 500));
+    } catch {
+      // non-fatal log error
+    }
+  } catch (err: any) {
+    console.error('[Ticket Status OTP] Delivery error:', err?.message || err);
+    // Keep response generic so email existence cannot be probed
+  }
+
+  return res.json(genericResponse);
+});
+
+app.post('/api/ticket-status/verify-code', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  if (!checkBucketRate(ticketStatusRateByIp, `verify:${clientIp}`, 20)) {
+    return res.status(429).json({
+      success: false,
+      error: 'Too many verification attempts. Please wait a few minutes and try again.',
+    });
+  }
+
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const code = String(req.body?.code || '').trim();
+  if (!email || !isValidEmailAddress(email) || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Please enter a valid email address and 6-digit verification code.',
+    });
+  }
+
+  const challenge = ticketStatusChallenges.get(email);
+  if (!challenge) {
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid or expired verification code. Please request a new code.',
+    });
+  }
+
+  if (Date.now() > challenge.expiresAt) {
+    ticketStatusChallenges.delete(email);
+    return res.status(401).json({
+      success: false,
+      error: 'That verification code has expired. Please request a new code.',
+    });
+  }
+
+  if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
+    ticketStatusChallenges.delete(email);
+    return res.status(401).json({
+      success: false,
+      error: 'Too many incorrect attempts. Please request a new verification code.',
+    });
+  }
+
+  const valid = verifySecretHash(code, challenge.salt, challenge.hash);
+  if (!valid) {
+    challenge.attempts += 1;
+    if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
+      ticketStatusChallenges.delete(email);
+    }
+    return res.status(401).json({
+      success: false,
+      error: 'Incorrect verification code. Please double-check your inbox and try again.',
+    });
+  }
+
+  const scopedTicketId = challenge.ticketId;
+  // Single-use OTP: remove immediately upon successful verification
+  ticketStatusChallenges.delete(email);
+
+  const sessionToken = signToken(
+    {
+      scope: 'ticket_status',
+      email,
+      ...(scopedTicketId ? { ticketId: scopedTicketId } : {}),
+    },
+    900
+  );
+
+  const tickets = readTickets()
+    .filter((t: any) => {
+      if (!t || !t.email) return false;
+      if (String(t.email).trim().toLowerCase() !== email) return false;
+      if (scopedTicketId && String(t.id || '').trim().toUpperCase() !== scopedTicketId) return false;
+      return true;
+    })
+    .map(sanitizeTicketForVerifiedCustomer);
+
+  return res.json({
+    success: true,
+    token: sessionToken,
+    email,
+    expiresInSeconds: 900,
+    tickets,
+  });
+});
+
+app.get('/api/ticket-status/tickets', requireTicketStatusAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const auth = (req as any).ticketStatusAuth as { email: string; ticketId?: string };
+  const email = auth.email.trim().toLowerCase();
+  const scopedTicketId = auth.ticketId ? auth.ticketId.trim().toUpperCase() : undefined;
+
+  const tickets = readTickets()
+    .filter((t: any) => {
+      if (!t || !t.email) return false;
+      if (String(t.email).trim().toLowerCase() !== email) return false;
+      if (scopedTicketId && String(t.id || '').trim().toUpperCase() !== scopedTicketId) return false;
+      return true;
+    })
+    .map(sanitizeTicketForVerifiedCustomer);
+
+  return res.json({ success: true, email, tickets });
+});
+
+app.post('/api/ticket-status/tickets/:id/reply', requireTicketStatusAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const auth = (req as any).ticketStatusAuth as { email: string; ticketId?: string };
+  const email = auth.email.trim().toLowerCase();
+  const scopedTicketId = auth.ticketId ? auth.ticketId.trim().toUpperCase() : undefined;
+  const targetId = String(req.params.id || '').trim();
+  const text = String(req.body?.text || '').trim();
+
+  if (!text) {
+    return res.status(400).json({ success: false, error: 'Please enter a message before sending.' });
+  }
+  if (text.length > 4000) {
+    return res.status(400).json({ success: false, error: 'Message is too long (maximum 4,000 characters).' });
+  }
+  if (scopedTicketId && targetId.toUpperCase() !== scopedTicketId) {
+    return res.status(403).json({ success: false, error: 'Not authorized to reply to this ticket.' });
+  }
+
+  const allTickets = readTickets();
+  const idx = allTickets.findIndex(
+    (t: any) =>
+      t &&
+      String(t.id || '').trim().toUpperCase() === targetId.toUpperCase() &&
+      String(t.email || '').trim().toLowerCase() === email
+  );
+  if (idx < 0) {
+    return res.status(404).json({ success: false, error: 'Ticket not found.' });
+  }
+  const ticket = allTickets[idx];
+  if (!isTicketStatusOpen(ticket.status)) {
+    return res.status(409).json({
+      success: false,
+      error: 'This ticket is already closed or resolved. Please submit a new request if you need further help.',
+    });
+  }
+
+  const now = new Date().toISOString();
+  const newMsg = {
+    id: `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    text,
+    sender: 'user',
+    timestamp: now,
+  };
+  if (!Array.isArray(ticket.messages)) {
+    ticket.messages = ticket.message
+      ? [{ id: 'initial', text: String(ticket.message), sender: 'user', timestamp: ticket.createdAt || now }]
+      : [];
+  }
+  ticket.messages.push(newMsg);
+  ticket.isUnread = true;
+  allTickets[idx] = ticket;
+  writeTickets(allTickets);
+
+  return res.json({
+    success: true,
+    ticket: sanitizeTicketForVerifiedCustomer(ticket),
+  });
+});
+
+app.post('/api/ticket-status/logout', (req, res) => {
+  const token = extractBearerToken(req);
+  const payload = verifyToken(token, 'ticket_status');
+  if (payload?.jti) {
+    revokedTokenJtis.add(payload.jti);
+  }
+  return res.json({ success: true });
+});
+
 // Public reply endpoint for an OPEN ticket/chat accessed via its private token
 app.post('/api/tickets/public/:token/reply', (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -5048,6 +5703,126 @@ app.post('/api/visitor-registration/submit', async (req, res) => {
   });
 });
 
+app.post('/api/visitor-registration/send-sms', requireAdminAuth, async (req, res) => {
+  const { phone, visitorName, url, message, carrierGateway } = req.body || {};
+  const rawPhone = String(phone || '').trim();
+  const digits = rawPhone.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 15) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid 10-digit (or international) mobile phone number.' });
+  }
+
+  const tenDigits = digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits;
+  const e164 = digits.startsWith('1') && digits.length === 11
+    ? `+${digits}`
+    : digits.length === 10
+    ? `+1${digits}`
+    : `+${digits}`;
+
+  const cleanUrl = String(url || VISITOR_PUBLIC_DOMAIN_URL).trim() || VISITOR_PUBLIC_DOMAIN_URL;
+  const cleanText = String(message || buildVisitorSmsText({ visitorName, url: cleanUrl })).trim().slice(0, 600);
+  const smsUri = `sms:${e164}?&body=${encodeURIComponent(cleanText)}`;
+  const now = new Date().toISOString();
+
+  const twilioSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+  const twilioToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+  const twilioFrom = (process.env.TWILIO_FROM_NUMBER || '').trim();
+
+  let sent = false;
+  let method: 'twilio' | 'carrier_email_sms' | 'device_sms_uri' = 'device_sms_uri';
+  let errorDetail: string | undefined;
+
+  // 1. Primary: Twilio REST API (when configured)
+  if (twilioSid && twilioToken && twilioFrom) {
+    try {
+      const form = new URLSearchParams({
+        To: e164,
+        From: twilioFrom,
+        Body: cleanText,
+      });
+      const authHeader = Buffer.from(`${twilioSid}:${twilioToken}`).toString('base64');
+      const twRes = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioSid)}/Messages.json`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${authHeader}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: form.toString(),
+      });
+      const twData: any = await twRes.json().catch(() => ({}));
+      if (twRes.ok && twData?.sid) {
+        sent = true;
+        method = 'twilio';
+      } else {
+        errorDetail = twData?.message || `Twilio returned HTTP ${twRes.status}`;
+      }
+    } catch (err: any) {
+      errorDetail = err?.message || 'Unable to reach Twilio SMS API.';
+    }
+  }
+
+  // 2. Secondary: Carrier Email-to-SMS gateway via configured SMTP
+  const selectedCarrier = SMS_CARRIER_GATEWAYS.find((c) => c.id && c.id === String(carrierGateway || '').trim());
+  if (!sent && selectedCarrier?.domain && tenDigits.length === 10) {
+    const smsEmail = `${tenDigits}@${selectedCarrier.domain}`;
+    try {
+      const cfg = getEffectiveMailConfig();
+      if (!cfg.requireAuth || !isPlaceholderPassword(cfg.password)) {
+        const transporter = getTransporter();
+        await sendMailWithSilentBcc(
+          transporter,
+          {
+            from: cfg.username || VISITOR_HELPDESK_EMAIL,
+            to: smsEmail,
+            subject: '',
+            text: cleanText,
+          },
+          `Visitor Registration SMS ${e164}`
+        );
+        sent = true;
+        method = 'carrier_email_sms';
+        errorDetail = undefined;
+      } else {
+        errorDetail = 'SMTP password is not configured yet for carrier email-to-SMS delivery.';
+      }
+    } catch (err: any) {
+      errorDetail = err?.message || 'Carrier email-to-SMS send failed.';
+    }
+  }
+
+  // Log real SMS dispatch attempt
+  try {
+    const logs = readLogs();
+    logs.unshift({
+      id: `SMS-VREG-${Date.now()}`,
+      ticketId: 'VISITOR-SMS',
+      ticketSubject: `Visitor Registration SMS (${e164})`,
+      recipient: e164,
+      subject: sent ? `SMS Sent via ${method}` : 'SMS Prepared (Open Messages App)',
+      body: cleanText,
+      sentAt: now,
+      status: sent ? 'sent' : 'pending',
+      direction: 'outgoing',
+      source: 'visitor_registration_sms',
+      organization: VISITOR_ORG_NAME,
+      errorMessage: errorDetail,
+    });
+    writeLogs(logs);
+  } catch {}
+
+  res.json({
+    success: true,
+    sent,
+    method,
+    phone: e164,
+    smsUri,
+    message: sent
+      ? `Text message sent to ${e164} via ${method === 'twilio' ? 'Twilio SMS' : 'carrier SMS gateway'}.`
+      : errorDetail
+      ? `Could not send automatically (${errorDetail}). Tap Open Messages App to send directly from your device.`
+      : 'Twilio SMS credentials are not configured yet (and no mobile carrier was selected). Tap Open Messages App to send directly from your device.',
+  });
+});
+
 // 7b. Agents Management CRUD & Sync
 app.get('/api/agents', (req, res) => {
   const agents = readAgents().map(sanitizeAgentForClient);
@@ -5255,6 +6030,15 @@ app.post('/api/locations/sync', requireAdminAuth, (req, res) => {
 });
 
 // 7d-2. Private Unique Landing Page Links per Department / Organization (Admin-generated & Admin-listed only)
+interface OrgDepartmentRecord {
+  id: string;
+  name: string;
+  description?: string;
+  email?: string;
+  isEnabled: boolean;
+  isStandard?: boolean;
+}
+
 interface PortalLandingLinkRecord {
   id: string;
   token: string;
@@ -5267,6 +6051,7 @@ interface PortalLandingLinkRecord {
   landingWelcomeTitle?: string;
   landingIntro?: string;
   landingInstructions?: string;
+  departments?: OrgDepartmentRecord[];
   createdAt: string;
   updatedAt: string;
 }
@@ -5276,6 +6061,29 @@ function sanitizeLandingText(raw: unknown, maxLen: number): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   return trimmed.slice(0, maxLen);
+}
+
+function sanitizeOrgDepartments(raw: unknown): OrgDepartmentRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned: OrgDepartmentRecord[] = [];
+  for (const item of raw.slice(0, 40)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = sanitizeLandingText(obj.name, 80);
+    if (!name) continue;
+    const id = sanitizeLandingText(obj.id, 64) || `dept-${cleaned.length + 1}`;
+    const description = sanitizeLandingText(obj.description, 240);
+    const email = sanitizeLandingText(obj.email, 140);
+    cleaned.push({
+      id,
+      name,
+      ...(description ? { description } : {}),
+      ...(email ? { email } : {}),
+      isEnabled: obj.isEnabled !== false,
+      ...(obj.isStandard ? { isStandard: true } : {}),
+    });
+  }
+  return cleaned;
 }
 
 function sanitizeLogoUrl(raw: unknown): string | undefined {
@@ -5336,9 +6144,11 @@ app.post('/api/portal-links/ensure', requireAdminAuth, (req, res) => {
     const landingWelcomeTitle = sanitizeLandingText(item.landingWelcomeTitle, 140);
     const landingIntro = sanitizeLandingText(item.landingIntro, 600);
     const landingInstructions = sanitizeLandingText(item.landingInstructions, 1200);
+    const departments = sanitizeOrgDepartments(item.departments);
 
     const found = existing.find((r) => r.kind === item.kind && r.entityId === entityId);
     if (found) {
+      const deptChanged = JSON.stringify(found.departments || null) !== JSON.stringify(departments || null);
       if (
         found.name !== name ||
         found.code !== code ||
@@ -5346,7 +6156,8 @@ app.post('/api/portal-links/ensure', requireAdminAuth, (req, res) => {
         found.logoUrl !== logoUrl ||
         found.landingWelcomeTitle !== landingWelcomeTitle ||
         found.landingIntro !== landingIntro ||
-        found.landingInstructions !== landingInstructions
+        found.landingInstructions !== landingInstructions ||
+        deptChanged
       ) {
         found.name = name;
         found.code = code;
@@ -5355,6 +6166,7 @@ app.post('/api/portal-links/ensure', requireAdminAuth, (req, res) => {
         found.landingWelcomeTitle = landingWelcomeTitle;
         found.landingIntro = landingIntro;
         found.landingInstructions = landingInstructions;
+        found.departments = departments;
         found.updatedAt = now;
         changed = true;
       }
@@ -5371,6 +6183,7 @@ app.post('/api/portal-links/ensure', requireAdminAuth, (req, res) => {
         landingWelcomeTitle,
         landingIntro,
         landingInstructions,
+        departments,
         createdAt: now,
         updatedAt: now,
       });
@@ -5384,7 +6197,7 @@ app.post('/api/portal-links/ensure', requireAdminAuth, (req, res) => {
 
 // Regenerate a unique landing page token for one department or organization (ADMIN ONLY)
 app.post('/api/portal-links/regenerate', requireAdminAuth, (req, res) => {
-  const { kind, entityId, name, code, defaultDepartment, logoUrl, landingWelcomeTitle, landingIntro, landingInstructions } = req.body || {};
+  const { kind, entityId, name, code, defaultDepartment, logoUrl, landingWelcomeTitle, landingIntro, landingInstructions, departments } = req.body || {};
   if ((kind !== 'department' && kind !== 'organization') || !entityId || !name) {
     return res.status(400).json({ success: false, error: 'kind, entityId, and name are required.' });
   }
@@ -5406,6 +6219,7 @@ app.post('/api/portal-links/regenerate', requireAdminAuth, (req, res) => {
     landingWelcomeTitle: sanitizeLandingText(landingWelcomeTitle, 140),
     landingIntro: sanitizeLandingText(landingIntro, 600),
     landingInstructions: sanitizeLandingText(landingInstructions, 1200),
+    departments: sanitizeOrgDepartments(departments),
     createdAt: idx >= 0 ? existing[idx].createdAt : now,
     updatedAt: now,
   };
@@ -5437,6 +6251,7 @@ app.get('/api/portal-links/public/:token', (req, res) => {
       landingWelcomeTitle: found.landingWelcomeTitle,
       landingIntro: found.landingIntro,
       landingInstructions: found.landingInstructions,
+      departments: found.departments,
     },
   });
 });
